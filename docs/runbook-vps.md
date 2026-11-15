@@ -19,7 +19,7 @@ Uptime Kuma y **Nginx** como reverse proxy (no Caddy).
   .env            chmod 600
   app/            clon de LoginCsFinance (deploy/ dentro)
   tls/            <TS_HOSTNAME>.crt / .key de `tailscale cert`
-  backups/        pg_dump diarios (7 días) + backup.log
+  backups/        pg_dump diarios (los 3 más recientes) + backup.log
 ```
 
 ## Instalación (una vez)
@@ -84,6 +84,45 @@ Cuando un cambio de código depende de un objeto nuevo del esquema, **primero el
 filas y solo se ejecuta si la tabla está vacía. Comprobar después que `compute_reference` vuelve a
 UP en Kuma en el siguiente cuarto de hora (2, 17, 32, 47).
 
+### Cambiar una política (retención, columnstore, chunk)
+
+Las políticas de `schema.sql` llevan `if_not_exists => true`: **relanzar el fichero no cambia una
+política que ya existe**, ni da error. Un valor nuevo se aplica a mano, como `worker`, y además se
+edita `schema.sql` para que una instalación desde cero nazca igual. Así se aplicó COST-15 el
+2026-11-15 (el disco llegó al 100 % con 400 días de bruto; BD estimada en régimen: ~29 G → ~7 G):
+
+```bash
+$C exec -T timescaledb psql -U postgres -d csfinance -v ON_ERROR_STOP=1 <<'SQL'
+set role worker;
+set search_path = worker, public;
+select remove_retention_policy('market_quotes');
+select add_retention_policy('market_quotes', drop_after => interval '90 days');
+select remove_retention_policy('market_ref');
+select add_retention_policy('market_ref', drop_after => interval '90 days');
+call remove_columnstore_policy('market_quotes');
+call add_columnstore_policy('market_quotes', after => interval '2 days');
+call remove_columnstore_policy('market_ref');
+call add_columnstore_policy('market_ref', after => interval '2 days');
+select set_chunk_time_interval('market_ref', interval '1 day');   -- solo chunks nuevos
+alter materialized view market_daily set (timescaledb.enable_columnstore = true);
+alter materialized view market_ref_daily set (timescaledb.enable_columnstore = true);
+call add_columnstore_policy('market_daily', after => interval '7 days');
+call add_columnstore_policy('market_ref_daily', after => interval '7 days');
+SQL
+```
+
+Comprobar con:
+
+```bash
+$C exec -T timescaledb psql -U postgres -d csfinance -c "select job_id, proc_name, hypertable_name, config
+  from timescaledb_information.jobs where hypertable_schema in ('worker', '_timescaledb_internal')
+  order by hypertable_name, proc_name"
+```
+
+Tienen que salir 10 jobs: retención a 90 d en el bruto y 400 d en los agregados, columnstore a
+2 d (bruto) y 7 d (agregados) y los dos refrescos. ⚠️ Bajar una retención **borra datos** en la
+siguiente ejecución del job: antes, un backup restaurable (§ Restaurar un backup).
+
 ## Restaurar un backup
 
 El `pg_dump` avisa de FK circulares en el catálogo de Timescale: es normal, pero la restauración
@@ -94,7 +133,23 @@ $C exec -T timescaledb createdb -U postgres restaurada
 $C exec -T timescaledb psql -U postgres -d restaurada -c "create extension timescaledb; select timescaledb_pre_restore();"
 $C exec -T timescaledb pg_restore -U postgres -d restaurada < /opt/csfinance/backups/csfinance-AAAA-MM-DD.dump
 $C exec -T timescaledb psql -U postgres -d restaurada -c "select timescaledb_post_restore();"
+$C exec -T timescaledb psql -U postgres -d restaurada -c \
+  "select hypertable_name, pg_size_pretty(hypertable_size(format('%I.%I', hypertable_schema, hypertable_name)))
+   from timescaledb_information.hypertables"                                  # las 4, con tamaño
+$C exec -T timescaledb dropdb -U postgres restaurada                          # al terminar, siempre
 ```
+
+⚠️ **Espacio:** la BD restaurada ocupa lo mismo que la viva (no lo que el dump), y en el mismo disco.
+Antes de restaurar en el VPS, `df -h /` tiene que dar más del doble de `select
+pg_size_pretty(pg_database_size('csfinance'))`; si no, restaurar en otra máquina (el dump viaja
+cifrado o por el tailnet: contiene inventarios y SteamIDs). Restaurar con el disco justo repetiría
+la caída del 2026-11-12 (COST-15).
+
+**Backups (`backup.sh`, COST-15):** no vuelca si el espacio libre no llega a 2 × el último dump
+(`backup ABORTADO` en `backup.log`); borra el `.part` si el volcado falla (`backup FALLIDO`) y los
+huérfanos al empezar; conserva los 3 dumps más recientes (`BACKUP_KEEP`). Probado en
+`tests/test_backup_sh.py` (`deploy/vps/test-backup.sh`, con un `docker` falso). Ninguno de los dos
+avisos llega a Kuma todavía: solo `backup.log`.
 
 ## Operación
 
