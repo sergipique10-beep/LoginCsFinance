@@ -5,8 +5,10 @@
 --
 -- Dos familias:
 --   series  market_quotes (una fila por fuente y captura) y market_ref (precio de referencia
---           consolidado), hypertables con columnstore a 7 d y retención de 400 d, más sus
---           agregados diarios continuos. 400 d > 365: el «hace 1 año» siempre existe.
+--           consolidado), hypertables con columnstore a 2 d y retención de 90 d, más sus
+--           agregados diarios continuos (columnstore a 7 d, retención de 400 d: 400 > 365, el
+--           «hace 1 año» siempre existe). Ningún código lee el bruto: solo los agregados.
+--           Con 400 d de bruto la BD llegaba a ~29 G y el disco de 38 G se llenó (COST-15).
 --   estado  inventory_assets, asset_decoded, catalog_items, source_health: tablas planas.
 
 set search_path = worker, public;
@@ -54,18 +56,22 @@ create table if not exists market_ref (
     method           text        not null,          -- p. ej. 'median', 'steam-only'
     primary key (market_hash_name, ts)
 );
-select create_hypertable('market_ref', by_range('ts', interval '7 days'), if_not_exists => true);
+-- Chunk diario, como market_quotes: con 7 días el chunk abierto (sin comprimir, ~26× más grande)
+-- pesaba hasta 1,9 G antes de que el columnstore pudiera tocarlo.
+select create_hypertable('market_ref', by_range('ts', interval '1 day'), if_not_exists => true);
 
 -- Columnstore: segmentar por ítem (las lecturas son «la serie de una skin»).
 alter table market_quotes set (timescaledb.enable_columnstore,
     timescaledb.segmentby = 'market_hash_name, source', timescaledb.orderby = 'ts desc');
 alter table market_ref set (timescaledb.enable_columnstore,
     timescaledb.segmentby = 'market_hash_name', timescaledb.orderby = 'ts desc');
-call add_columnstore_policy('market_quotes', after => interval '7 days', if_not_exists => true);
-call add_columnstore_policy('market_ref', after => interval '7 days', if_not_exists => true);
+-- ⚠️ Los `if_not_exists` no cambian una política que ya existe: en una BD viva, un cambio de
+-- valor aquí no hace nada. Migración a mano: runbook § Esquema → «Cambiar una política».
+call add_columnstore_policy('market_quotes', after => interval '2 days', if_not_exists => true);
+call add_columnstore_policy('market_ref', after => interval '2 days', if_not_exists => true);
 
-select add_retention_policy('market_quotes', drop_after => interval '400 days', if_not_exists => true);
-select add_retention_policy('market_ref', drop_after => interval '400 days', if_not_exists => true);
+select add_retention_policy('market_quotes', drop_after => interval '90 days', if_not_exists => true);
+select add_retention_policy('market_ref', drop_after => interval '90 days', if_not_exists => true);
 
 -- ------------------------------------------------------- agregados diarios
 create materialized view if not exists market_daily
@@ -100,9 +106,26 @@ select add_continuous_aggregate_policy('market_daily', start_offset => interval 
     end_offset => interval '1 hour', schedule_interval => interval '1 hour', if_not_exists => true);
 select add_continuous_aggregate_policy('market_ref_daily', start_offset => interval '3 days',
     end_offset => interval '1 hour', schedule_interval => interval '1 hour', if_not_exists => true);
--- Los agregados viven tanto como su fuente.
+-- Los agregados sobreviven al bruto: lo materializado no se borra con su fuente, y el refresco
+-- solo reescribe los 3 últimos días (muy dentro de los 90 d del bruto).
 select add_retention_policy('market_daily', drop_after => interval '400 days', if_not_exists => true);
 select add_retention_policy('market_ref_daily', drop_after => interval '400 days', if_not_exists => true);
+-- Columnstore a 7 d: tiene que ser mayor que el start_offset del refresco (3 d), que reescribe
+-- esa zona. Sin comprimir, los agregados crecían ~14,5 MB/día.
+-- Solo si aún no está activo: re-lanzar el ALTER sobre un agregado con chunks ya comprimidos
+-- no aporta nada y no queremos depender de que Timescale lo tolere.
+do $$
+declare v text;
+begin
+    foreach v in array array['market_daily', 'market_ref_daily'] loop
+        if not (select compression_enabled from timescaledb_information.continuous_aggregates
+                where view_schema = 'worker' and view_name = v) then
+            execute format('alter materialized view %I set (timescaledb.enable_columnstore = true)', v);
+        end if;
+    end loop;
+end $$;
+call add_columnstore_policy('market_daily', after => interval '7 days', if_not_exists => true);
+call add_columnstore_policy('market_ref_daily', after => interval '7 days', if_not_exists => true);
 
 -- ---------------------------------------------------------------- estado
 create table if not exists inventory_assets (
