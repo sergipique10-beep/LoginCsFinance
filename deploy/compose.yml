@@ -42,6 +42,8 @@ services:
   timescaledb:
     image: timescale/timescaledb:latest-pg16
     restart: unless-stopped
+    # Sin telemetría a Timescale (el job 1 fallaba 44 de 44 veces y es un envío a terceros). COST-15.
+    command: ["postgres", "-c", "timescaledb.telemetry_level=off"]
     environment:
       POSTGRES_DB: csfinance
       POSTGRES_USER: postgres
