@@ -175,6 +175,46 @@ async def test_compute_reference_solo_sube_lo_que_cambia(fake_market, monkeypatc
     assert [r.market_hash_name for r in fake_market.refs] == ["AK", "M4", "M4"]
 
 
+def spy_to_thread(monkeypatch, module):
+    calls = []
+    real = asyncio.to_thread
+
+    async def spy(fn, *a, **k):
+        calls.append(fn.__name__)
+        return await real(fn, *a, **k)
+    monkeypatch.setattr(module.asyncio, "to_thread", spy)
+    return calls
+
+
+async def test_compute_reference_no_bloquea_el_event_loop(fake_market, monkeypatch):
+    """COST-16 (EL-24 bis): reference.compute sobre ~49 k ítems y los hashes de sus filas tardan ~5 s de CPU.
+    En el loop, el xreadgroup de Taskiq da timeout contra Valkey y el proceso se reinicia a mitad del job."""
+    async def upsert(sb, table, rows, on_conflict, batch=500):
+        return len(rows)
+    monkeypatch.setattr(ms.sb_store, "upsert", upsert)
+    calls = spy_to_thread(monkeypatch, ms)
+    fake_market.latest = {"AK": [Quote(NOW, "AK", "skinport", 10.0, None, 3)]}
+    assert (await ms.run_compute_reference(make_state(router({}), supabase="sb")))["changed"] == 1
+    assert calls == ["build", "rows_and_hashes"]
+
+
+async def test_latest_quotes_agrupa_en_un_hilo(monkeypatch):
+    """COST-16: agrupar ~150 k filas en Quote es ~1,5 s de CPU; va fuera del loop."""
+    class Conn:
+        async def fetch(self, sql, since):
+            return [(NOW, "AK", "skinport", 10.0, None, 3), (NOW, "AK", "marketcsgo", 10.4, None, 9)]
+
+    class Acq:
+        async def __aenter__(self):
+            return Conn()
+
+        async def __aexit__(self, *a):
+            return False
+    calls = spy_to_thread(monkeypatch, market)
+    out = await market.latest_quotes(SimpleNamespace(acquire=Acq), NOW)
+    assert [q.source for q in out["AK"]] == ["skinport", "marketcsgo"] and calls == ["group_quotes"]
+
+
 def test_tareas_registradas_con_su_cron():
     crons = {t.task_name: t.labels["schedule"][0]["cron"] for t in
              (ms.skinport_items, ms.skinport_sales, ms.csgotm_prices, ms.csgotrader_buff, ms.fx_daily,
