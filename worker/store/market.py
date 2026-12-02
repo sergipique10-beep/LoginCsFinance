@@ -1,4 +1,5 @@
 """Escritura y lectura de precios en la Timescale del VPS (COST-03). Esquema: deploy/vps/schema.sql."""
+import asyncio
 import datetime as dt
 from typing import Any
 
@@ -90,10 +91,14 @@ async def insert_quotes(pool: Any, quotes: list[Quote], chunk: int = 5000) -> in
 async def latest_quotes(pool: Any, since: dt.datetime) -> dict[str, list[Quote]]:
     async with pool.acquire() as conn:
         rows = await conn.fetch(LATEST, since)
-    out: dict[str, list[Quote]] = {}
-    for r in rows:
-        out.setdefault(r[1], []).append(Quote(r[0], r[1], r[2], r[3], r[4], r[5]))
-    return out
+
+    def group_quotes() -> dict[str, list[Quote]]:
+        out: dict[str, list[Quote]] = {}
+        for r in rows:
+            out.setdefault(r[1], []).append(Quote(r[0], r[1], r[2], r[3], r[4], r[5]))
+        return out
+    # ~150 k filas son ~1,5 s de CPU: en el loop, Taskiq pierde Valkey y reinicia el proceso (COST-16).
+    return await asyncio.to_thread(group_quotes)
 
 
 async def insert_refs(pool: Any, ts: dt.datetime, refs: list[Reference]) -> None:

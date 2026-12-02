@@ -12,6 +12,7 @@ Cadencias (cron UTC):
 Cada job deja su fila en `source_health` y empuja a Kuma con el nombre del job. Un fallo se
 registra y se informa; no se relanza (el siguiente tick lo reintenta).
 """
+import asyncio
 import datetime as dt
 import hashlib
 import json
@@ -147,13 +148,13 @@ def row_hash(row: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(stable, sort_keys=True, default=str).encode()).hexdigest()
 
 
-async def changed_rows(redis: Any, rows: list[dict[str, Any]], chunk: int = 1000) -> list[tuple[dict[str, Any], str]]:
+async def changed_rows(redis: Any, rows: list[dict[str, Any]], hashes: list[str],
+                       chunk: int = 1000) -> list[tuple[dict[str, Any], str]]:
     out = []
     for i in range(0, len(rows), chunk):
         part = rows[i:i + chunk]
         old = await redis.hmget(HASH_KEY, [r["market_hash_name"] for r in part])
-        for row, prev in zip(part, old, strict=True):
-            h = row_hash(row)
+        for row, h, prev in zip(part, hashes[i:i + chunk], old, strict=True):
             if (prev.decode() if isinstance(prev, bytes) else prev) != h:
                 out.append((row, h))
     return out
@@ -164,15 +165,23 @@ async def compute_references(state: Any, now: dt.datetime) -> list[reference.Ref
     publica). La comparten compute_reference y los rankings/índice de COST-05: misma lectura, mismo cálculo."""
     by_name = await market.latest_quotes(state.pg, now - REF_WINDOW)
     k = reference.market_k()
-    return [reference.compute(name, qs, now, k) for name, qs in by_name.items()]
+
+    def build() -> list[reference.Reference]:
+        return [reference.compute(name, qs, now, k) for name, qs in by_name.items()]
+    # ~49 k ítems son ~2,6 s de CPU: fuera del loop o el consumidor de Valkey muere (COST-16, EL-24).
+    return await asyncio.to_thread(build)
 
 
 async def run_compute_reference(state: Any) -> dict[str, Any]:
     async def go() -> dict[str, Any]:
         now = now_utc()
         refs = await compute_references(state, now)
-        rows = [current_row(r) for r in refs]
-        changed = await changed_rows(state.redis, rows)
+
+        def rows_and_hashes() -> tuple[list[dict[str, Any]], list[str]]:
+            rows = [current_row(r) for r in refs]
+            return rows, [row_hash(r) for r in rows]
+        rows, hashes = await asyncio.to_thread(rows_and_hashes)
+        changed = await changed_rows(state.redis, rows, hashes)
         # market_ref es una serie: solo entra lo que cambia (como market_current). Con todas las
         # referencias cada 15 min eran 2 M de filas y 400 MB en 18 h, el 90 % repetidas.
         changed_names = {row["market_hash_name"] for row, _ in changed}
