@@ -39,6 +39,7 @@ log = logging.getLogger(__name__)
 
 FX_KEY = "fx:usd_per_cny"
 HASH_KEY = "mc:hash"
+CARD_HASH_KEY = "mk:cardhash"   # market_current.card (compute_rankings, COST-06)
 SALES_KEY = "mk:sales"
 REF_WINDOW = dt.timedelta(hours=24)
 
@@ -149,11 +150,11 @@ def row_hash(row: dict[str, Any]) -> str:
 
 
 async def changed_rows(redis: Any, rows: list[dict[str, Any]], hashes: list[str],
-                       chunk: int = 1000) -> list[tuple[dict[str, Any], str]]:
+                       chunk: int = 1000, *, key: str = HASH_KEY) -> list[tuple[dict[str, Any], str]]:
     out = []
     for i in range(0, len(rows), chunk):
         part = rows[i:i + chunk]
-        old = await redis.hmget(HASH_KEY, [r["market_hash_name"] for r in part])
+        old = await redis.hmget(key, [r["market_hash_name"] for r in part])
         for row, h, prev in zip(part, hashes[i:i + chunk], old, strict=True):
             if (prev.decode() if isinstance(prev, bytes) else prev) != h:
                 out.append((row, h))

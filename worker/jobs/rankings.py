@@ -20,6 +20,7 @@ job nunca terminó (EL-24).
 """
 import asyncio
 import datetime as dt
+import hashlib
 import json
 import logging
 from typing import Any
@@ -115,6 +116,20 @@ async def build_cards(state: Any, now: dt.datetime) -> tuple[list[Card], dict[st
 
 # ---------------------------------------------------------------- jobs
 
+async def publish_cards(state: Any, cards: list[Card]) -> int:
+    """La tarjeta completa en market_current.card (COST-06, D1): Render no llega a la Timescale y sin ella
+    búsqueda e inventario saldrían sin deltas. Solo las que cambian (sha256 en Valkey, como compute_reference).
+    El upsert lleva solo market_hash_name y card: PostgREST actualiza las columnas enviadas, no el precio."""
+    def card_hashes() -> tuple[list[dict[str, Any]], list[str]]:
+        rows = [{"market_hash_name": c["name"], "card": c} for c in cards]
+        return rows, [hashlib.sha256(json.dumps(c, sort_keys=True, default=str).encode()).hexdigest() for c in cards]
+    rows, hashes = await asyncio.to_thread(card_hashes)
+    changed = await ms.changed_rows(state.redis, rows, hashes, key=ms.CARD_HASH_KEY)
+    if changed and state.supabase is not None:
+        await sb_store.upsert(state.supabase, settings.MARKET_CURRENT_TABLE, [r for r, _ in changed], "market_hash_name")
+        await state.redis.hset(ms.CARD_HASH_KEY, mapping={r["market_hash_name"]: h for r, h in changed})
+    return len(changed)
+
 async def run_compute_rankings(state: Any) -> dict[str, Any]:
     async def go() -> dict[str, Any]:
         now = ms.now_utc()
@@ -130,8 +145,9 @@ async def run_compute_rankings(state: Any) -> dict[str, Any]:
                                         (now - dt.timedelta(days=TRENDING_STALE_DAYS)).isoformat())
         if mrows:   # sin filas se conserva el snapshot anterior (CAL-10)
             await sb_store.replace_all(state.supabase, settings.MARKET_MOVERS_TABLE, mrows)
+        changed = await publish_cards(state, cards)
         return {"cards": len(cards), "trending": len(rows), "hot": len(movers["hot"]), "cold": len(movers["cold"]),
-                "with_delta7d": sum(1 for c in trending if c["priceDelta7d"] is not None)}
+                "with_delta7d": sum(1 for c in trending if c["priceDelta7d"] is not None), "cards_changed": changed}
     return await ms._run(state, "compute_rankings", go)
 
 

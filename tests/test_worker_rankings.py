@@ -201,13 +201,36 @@ async def test_compute_rankings_no_bloquea_el_event_loop(fake, monkeypatch):
     monkeypatch.setattr(rk.asyncio, "to_thread", spy)
     fake.refs = [ref(f"AK-47 | Skin{i} (Field-Tested)", 20.0 + i, vol=6) for i in range(3)]
     assert (await rk.run_compute_rankings(state()))["trending"] == 3
-    assert calls == ["build", "<lambda>"]
+    assert calls == ["build", "<lambda>", "card_hashes"]
 
 
 async def test_compute_rankings_sin_elegibles_conserva_movers(fake):
     fake.refs = [ref("AK-47 | Skin0 (Field-Tested)", 5.0)]
     res = await rk.run_compute_rankings(state())
-    assert res["ok"] and res["trending"] == 0 and not fake.upserts and not fake.replaced
+    assert res["ok"] and res["trending"] == 0 and not fake.replaced
+    assert [t for t, _, _ in fake.upserts] == [settings.MARKET_CURRENT_TABLE]   # solo la tarjeta
+
+
+async def test_compute_rankings_publica_solo_las_tarjetas_cambiadas(fake):
+    """COST-06 (D1): la tarjeta completa va a market_current.card, solo la que cambia. El upsert lleva
+    únicamente market_hash_name y card: PostgREST no pisa ref_price_usd ni el resto de columnas."""
+    def card_upserts():
+        return [(rows, key) for t, rows, key in fake.upserts if t == settings.MARKET_CURRENT_TABLE]
+    st = state()
+    fake.refs = [ref(f"AK-47 | Skin{i} (Field-Tested)", 20.0 + i, vol=6) for i in range(3)]
+    res = await rk.run_compute_rankings(st)
+    (rows, key), = card_upserts()
+    assert key == "market_hash_name" and len(rows) == 3 and res["cards_changed"] == 3
+    assert set(rows[0]) == {"market_hash_name", "card"} and rows[0]["card"]["name"] == rows[0]["market_hash_name"]
+
+    fake.upserts.clear()
+    assert (await rk.run_compute_rankings(st))["cards_changed"] == 0 and not card_upserts()
+
+    fake.closes = {"AK-47 | Skin1 (Field-Tested)": {NOW.date() - dt.timedelta(days=7): 18.0}}
+    await rk.run_compute_rankings(st)
+    (rows, _), = card_upserts()
+    assert [r["market_hash_name"] for r in rows] == ["AK-47 | Skin1 (Field-Tested)"]
+    assert rows[0]["card"]["priceDelta7d"] is not None
 
 
 async def test_compute_index_arranca_en_i0_y_encadena(fake):
