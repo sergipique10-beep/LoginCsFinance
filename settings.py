@@ -186,6 +186,9 @@ ALERTS_MAX_PER_USER = int(os.getenv("ALERTS_MAX_PER_USER", "20"))
 # del worker; solo tras el corte, COST-06) | client (COST-07b, solo inventario: lo sube el móvil).
 INVENTORY_SOURCE = os.getenv("INVENTORY_SOURCE", "steamwebapi").strip().lower()
 PROFILE_SOURCE = os.getenv("PROFILE_SOURCE", "steamwebapi").strip().lower()
+# COST-06: steamwebapi (por defecto) | own (búsqueda, precio, índice y precios salen de `market_current`
+# y de las tablas que escribe el worker; solo tras el corte). Mismo idioma que INVENTORY_SOURCE.
+PRICE_SOURCE = os.getenv("PRICE_SOURCE", "steamwebapi").strip().lower()
 OWN_INVENTORY_TABLE = os.getenv("OWN_INVENTORY_TABLE", "inventory_snapshots_shadow")
 MARKET_CURRENT_TABLE = os.getenv("MARKET_CURRENT_TABLE", "market_current")
 INVENTORY_WAIT_S = float(os.getenv("INVENTORY_WAIT_S", "25"))   # long-poll de GET /inventory
