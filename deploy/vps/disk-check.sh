@@ -3,6 +3,10 @@
 #   */5 * * * * /opt/csfinance/app/deploy/vps/disk-check.sh >> /opt/csfinance/backups/disk.log 2>&1
 # El monitor `disk` (tipo push, intervalo 600 s = 2x el cron) se crea en la UI de Kuma; su token
 # va en KUMA_PUSH_TOKENS del .env como `disk=<token>` (el worker ignora los jobs que no conoce).
+# OBLIGATORIO en el monitor: «Resend Notification if Down X times» = 72 (~4 h). Kuma solo avisa al
+# cambiar de estado: sin reenvío, un umbral que se queda superado avisa UNA vez y calla aunque el
+# disco llegue al 100 % (EL-30). Sin UI: sqlite3 … "update monitor set resend_interval=72 where id=10"
+# + restart de uptime-kuma (Kuma lo carga al arrancar).
 # El push va por el curl del contenedor de Kuma: no depende de Nginx, del DNS del tailnet ni del TLS.
 set -eu
 ENV_FILE=${CSFINANCE_ENV_FILE:-/opt/csfinance/.env}
