@@ -6,9 +6,12 @@ import logging
 import time
 from datetime import timedelta
 from functools import partial
+from typing import cast
 
 import httpx
 
+import settings
+from steam import own_source_repo, price_history_repo
 from steam.cache.history_cache import _item_history_cache
 from steam.cache.market_cache import _market_lookup_cache
 from steam.adapters import buff_adapter, csfloat_adapter
@@ -18,7 +21,7 @@ from steam.api.steam_client import _history_limiter
 from steam.domain import catalog as domain_catalog
 from steam.errors.handling import DEGRADABLE, degraded, reason_of
 from steam.domain.models import Fetched, HistoryPoint
-from steam.errors import HistoryBusy, QuotaExhausted, RateLimited, UnexpectedPayload
+from steam.errors import HistoryBusy, QuotaExhausted, RateLimited, StorageError, UnexpectedPayload
 from steam.mappers.item_mapper import _delta_from_history
 from steam.utils import dates
 from steam.utils.strings import lower_key
@@ -27,6 +30,29 @@ from steam.utils.strings import lower_key
 _HISTORY_ADAPTERS = {"csfloat": csfloat_adapter.adapt_history, "buff": buff_adapter.adapt_history}
 
 logger = logging.getLogger("uvicorn.error")
+
+# COST-06: en modo `own` las cachés de steamwebapi se reutilizan con claves `own:` y 300 s.
+_OWN_TTL = 300
+
+
+async def _own_history(name: str, days: int) -> list[HistoryPoint]:
+    """Los últimos `days` días de `precios_historicos` (D2: sea cual sea el mercado o el intervalo
+    que pidan). Caché de 5 min; con Supabase caído, la caducada si la hay, si no `StorageError`."""
+    key = f"own:{name}:{days}"
+    now = time.monotonic()
+    hit = _item_history_cache.fresh(key, now, ttl=_OWN_TTL)
+    if hit is not None:
+        return hit
+    since = (dates.today() - timedelta(days=days)).isoformat()
+    try:
+        points = cast(list[HistoryPoint], await price_history_repo.fetch_prices_since(name, since))
+    except StorageError:
+        stale = _item_history_cache.stale(key)
+        if stale is None:
+            raise
+        return stale
+    _item_history_cache.put(key, points, now)
+    return points
 
 
 async def fetch_history_for_item(
@@ -38,6 +64,11 @@ async def fetch_history_for_item(
     no era una lista: ese vacío se cachea `ITEM_HISTORY.empty_ttl` (5 min), no 23 h. Si el
     limiter no da hueco en `limiter_timeout`, `HistoryBusy` sin cachear nada (PERF-03).
     """
+    if settings.PRICE_SOURCE == "own":
+        try:
+            return Fetched(await _own_history(name, 35))
+        except StorageError as exc:
+            return degraded("history", reason_of(exc), "empty", [])
     cache_key = f"{name}:csfloat:35d"
     now = time.monotonic()
     # Un vacío (fallo o sin datos) vale 5 min, no 23 h: evita tormentas de reintentos
@@ -77,6 +108,8 @@ async def enrich_prices(
     mismo dict, intacto, para los que no tienen (/internal/enrich-tick lo usa para
     distinguir "sin datos" de "con deltas").
     """
+    if settings.PRICE_SOURCE == "own":
+        return items   # los deltas ya vienen en la tarjeta (market_current.card)
     sem = asyncio.Semaphore(concurrency)
 
     async def fetch(name: str):
@@ -134,9 +167,43 @@ async def _fetch_market_price_lookup(client: httpx.AsyncClient, market: str) -> 
     return Fetched(lookup)
 
 
+async def _own_market_prices(items: list) -> list:
+    """Una sola query `in_` por lote para los nombres sin precio fresco en caché (5 min)."""
+    now = time.monotonic()
+    prices: dict[str, float | None] = {}
+    missing = []
+    for name in dict.fromkeys(it.get("name", "") for it in items):
+        hit = _market_lookup_cache.fresh(f"own:buff:{name}", now, ttl=_OWN_TTL)
+        if hit is None:
+            missing.append(name)
+        else:
+            prices[name] = hit["p"]
+    if missing:
+        try:
+            rows = await own_source_repo.market_rows(missing)
+        except StorageError as exc:
+            logger.warning("[market-prices] own lookup failed: %s", reason_of(exc))
+            rows = None
+        for name in missing:
+            if rows is None:
+                prices[name] = (_market_lookup_cache.stale(f"own:buff:{name}") or {}).get("p")
+                continue
+            quotes = [p["price"] for p in (rows.get(name) or {}).get("prices") or []
+                      if p.get("market") == "buff" and p.get("price") is not None]
+            prices[name] = quotes[0] if quotes else None
+            _market_lookup_cache.put(f"own:buff:{name}", {"p": prices[name]}, now)
+    for item in items:
+        item["csfloatPrice"] = None
+        item["buffPrice"] = prices.get(item.get("name", ""))
+    return items
+
+
 async def enrich_market_prices(client: httpx.AsyncClient, items: list) -> list:
     """Añade `<market>Price` por cada mercado de domain_catalog.TRACKED_MARKETS. **Muta** los
-    items en sitio y devuelve la misma lista."""
+    items en sitio y devuelve la misma lista. En modo `own`, solo `buffPrice` (de
+    `market_current.prices`) y `csfloatPrice` a None."""
+    if settings.PRICE_SOURCE == "own":
+        return await _own_market_prices(items)
     markets = domain_catalog.TRACKED_MARKETS
     lookups = await asyncio.gather(*(_fetch_market_price_lookup(client, m) for m in markets))
     for item in items:
@@ -158,6 +225,8 @@ async def get_item_history(client: httpx.AsyncClient, name: str, interval: str, 
     """
     market = lower_key(market) or None
     days = max(1, min(days, 365))  # el frontend pide por timeframe; acotar el rango
+    if settings.PRICE_SOURCE == "own":
+        return Fetched(await _own_history(name, days))   # D2: `market` e `interval` se ignoran
     cache_key = f"{name}:{interval}:{market or 'steam'}:{days}"
     now = time.monotonic()
     hit = _item_history_cache.fresh(cache_key, now)

@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 
 from settings import CAP_TICK_TOKEN, PRICE_TICK_TOKEN
 from auth.service import market_rate_limit, require_jwt, token_matches
-from ..domain.catalog import VALID_MARKETS
+from ..domain.catalog import valid_markets
 from ..errors import UpstreamError
 from ..errors.handling import SOURCE_ERRORS, http_error_for
 from ..services import fx_service
@@ -166,10 +166,11 @@ async def get_market_prices(
     user: dict = Depends(require_jwt),
 ):
     market = market.lower().strip()
-    if market not in VALID_MARKETS:
+    valid = valid_markets()
+    if market not in valid:
         raise HTTPException(
             status_code=400,
-            detail=f"Unknown market '{market}'. Valid: {', '.join(sorted(VALID_MARKETS))}",
+            detail=f"Unknown market '{market}'. Valid: {', '.join(sorted(valid))}",
         )
     try:
         return (await market_service.get_market_prices(

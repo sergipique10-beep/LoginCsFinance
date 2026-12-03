@@ -5,6 +5,7 @@ import time
 
 import httpx
 
+import settings
 from steam.cache.market_cache import _market_providers_cache
 from steam.adapters.provider_adapter import adapt_markets
 from steam.api import steam_client
@@ -25,6 +26,8 @@ def _providers_stale(reason: str) -> Fetched[list[MarketProvider]]:
 
 
 async def fetch_market_providers(client: httpx.AsyncClient) -> Fetched[list[MarketProvider]]:
+    if settings.PRICE_SOURCE == "own":
+        return Fetched(domain_catalog.own_providers())
     now = time.monotonic()
     hit = _market_providers_cache.fresh("providers", now)
     if hit is not None:

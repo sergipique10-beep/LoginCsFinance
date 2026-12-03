@@ -109,6 +109,16 @@ HISTORY_MARKETS: frozenset[str] = frozenset({Market.BUFF.value, Market.CSFLOAT.v
 # Mercados que acepta GET /market/prices (passthrough de steamwebapi /market/{m}/prices).
 VALID_MARKETS: frozenset[str] = HISTORY_MARKETS | PASSTHROUGH_MARKETS
 
+# COST-06 (D6): en modo `own`, las fuentes que el worker tiene vivas (de cara fuera `csgotm`).
+OWN_MARKETS: frozenset[str] = frozenset({"skinport", "csgotm", "buff"})
+
+
+def valid_markets() -> frozenset[str]:
+    """Los mercados que acepta GET /market/prices según `PRICE_SOURCE`. `settings` se importa aquí
+    dentro: steam/domain viaja en la imagen del worker, que no lo trae."""
+    import settings
+    return OWN_MARKETS if settings.PRICE_SOURCE == "own" else VALID_MARKETS
+
 
 # ── Proveedores (GET /market/providers) ───────────────────────────────────────
 
@@ -139,3 +149,9 @@ def fallback_providers() -> list[MarketProvider]:
 
 def fallback_provider(provider_id: str) -> MarketProvider:
     return next(p for p in fallback_providers() if p["id"] == provider_id)
+
+
+def own_providers() -> list[MarketProvider]:
+    """COST-06 (D6): la lista estática de `PRICE_SOURCE=own`."""
+    return [MarketProvider(id=m, name=n, logoUrl=KNOWN_LOGOS.get(m, ""))
+            for m, n in (("skinport", "Skinport"), ("csgotm", "CS.TM"), ("buff", "Buff163"))]

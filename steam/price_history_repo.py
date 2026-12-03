@@ -7,6 +7,7 @@ steam/cap_history_repo.py.
 """
 import asyncio
 from datetime import datetime, timezone
+from typing import Any, cast
 
 from supabase import create_client, Client
 
@@ -164,6 +165,17 @@ async def fetch_prices(name: str, limit: int = 400) -> list[dict]:
         ]
 
     return await asyncio.to_thread(_do)
+
+
+async def fetch_prices_since(name: str, since_iso: str) -> list[dict[str, Any]]:
+    """COST-06: la serie de `name` desde `since_iso` (inclusive), ascendente. Misma forma que
+    `fetch_prices`; los fallos de Supabase salen como `StorageError`."""
+    def _do() -> list[dict[str, Any]]:
+        resp = (get_supabase().table(_PRICES).select("date,price,volume")
+                .eq("market_hash_name", name).gte("date", since_iso).order("date", desc=False).execute())
+        rows = cast(list[dict[str, Any]], resp.data or [])
+        return [{"date": r["date"], "price": float(r["price"]), "volume": r.get("volume") or 0} for r in rows]
+    return await storage_call(_do)
 
 
 async def mark_captured(names: list[str], date_iso: str) -> None:
