@@ -72,6 +72,26 @@ async def market_rows(names: list[str], chunk: int = 200) -> dict[str, dict[str,
     return await storage_call(_do) if names else {}
 
 
+async def search_current(query: str, limit: int) -> list[dict[str, Any]]:
+    """COST-06: búsqueda por nombre en `market_current`. `%`, `_` y la barra invertida se buscan
+    literales (se escapan para `ilike`); orden por facturación 24 h, los nulos al final."""
+    pattern = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+    def _do() -> list[dict[str, Any]]:
+        resp = (get_supabase().table(MARKET_CURRENT_TABLE).select("*").ilike("market_hash_name", pattern)
+                .order("turnover_24h", desc=True, nullsfirst=False).limit(limit).execute())
+        return _rows(resp)
+    return await storage_call(_do)
+
+
+async def current_row(name: str) -> dict[str, Any] | None:
+    def _do() -> dict[str, Any] | None:
+        resp = get_supabase().table(MARKET_CURRENT_TABLE).select("*").eq("market_hash_name", name).limit(1).execute()
+        rows = _rows(resp)
+        return rows[0] if rows else None
+    return await storage_call(_do)
+
+
 async def delete_for_user(steam_id: str) -> None:
     """DELETE /me: lo del worker con SteamID. inventory_assets vive en el VPS: se pide su
     borrado con una petición `delete` (la fila queda cerrada y se purga con las demás)."""

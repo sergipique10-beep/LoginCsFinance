@@ -16,6 +16,7 @@ La tarjeta se compone con `market_current` construyendo un `SteamItem` y pasánd
 mismo `_map_item`: el contrato con el front no cambia.
 """
 import asyncio
+import dataclasses
 import datetime as dt
 import logging
 import time
@@ -23,8 +24,9 @@ from typing import Any
 
 from settings import INVENTORY_WAIT_S, OWN_FRESH_H, PROFILE_WAIT_S
 from steam import own_source_repo as repo
+from steam.adapters import own_adapter
 from steam.cache.user_cache import _inventory_cache, _profile_cache
-from steam.domain.models import Fetched, PriceQuote, ProfileData, SkinCard, SteamItem, Variant
+from steam.domain.models import Fetched, ProfileData, SkinCard, SteamItem, Variant
 from steam.errors import UpstreamError
 from steam.errors.handling import degraded, log_degraded
 from steam.mappers.item_mapper import _map_item
@@ -34,9 +36,6 @@ from worker.decode import inventory as inv_decode
 
 logger = logging.getLogger("uvicorn.error")
 POLL_S = 1.0
-
-# Nombre de mercado que ve el front en externalPrices; las ventas de Skinport cuentan como Skinport.
-_MARKET_LABEL = {"skinport": "skinport", "skinport_sales": "skinport", "marketcsgo": "marketcsgo", "buff": "buff"}
 
 
 def _age_h(captured_at: str) -> float:
@@ -50,39 +49,28 @@ def _age_h(captured_at: str) -> float:
 
 
 def _steam_item(asset: dict[str, Any], row: dict[str, Any] | None) -> SteamItem:
-    row = row or {}
-    prices = [p for p in row.get("prices") or [] if p.get("price") is not None]
-    used = [p["price"] for p in prices if p.get("used")]
-    ref = row.get("ref_price_usd")
-    ref = float(ref) if ref is not None else None
+    """Mercado y catálogo de `market_current` (adaptador) + lo propio del asset; lo que el asset
+    no trae (`None`) lo pone el catálogo de la tarjeta."""
+    base = own_adapter.item_from_current(row or {"market_hash_name": asset["market_hash_name"]})
     pi = asset.get("paint_index")
-    return SteamItem(
-        id=asset.get("assetid"), asset_id=asset.get("assetid"), market_hash_name=asset["market_hash_name"],
-        market_name=asset.get("name"), slug=None, weapon_type=None, item_type=asset.get("item_type"),
-        item_name=asset.get("name"), image=steam_cdn_url(asset["icon_url"]) if asset.get("icon_url") else None,
+    own: dict[str, Any] = dict(
+        id=asset.get("assetid"), asset_id=asset.get("assetid"), market_name=asset.get("name"),
+        item_type=asset.get("item_type"), item_name=asset.get("name"),
+        image=steam_cdn_url(asset["icon_url"]) if asset.get("icon_url") else None,
         rarity=asset.get("rarity"), color=asset.get("rarity_color"), border_color=asset.get("rarity_color"),
         quality=asset.get("quality"), is_stattrak=asset.get("is_stattrak"), is_souvenir=asset.get("is_souvenir"),
         is_star=asset.get("is_star"), exterior=asset.get("exterior"), float_value=asset.get("float_value"),
-        float_min=None, float_max=None, paint_index=pi,
-        variants=(Variant(paint_index=pi, phase=asset["phase"]),) if pi is not None and asset.get("phase") else (),
-        # `latest_price` (→ priceLatest) mira primero price_latest_sell: ahí va la referencia.
-        price_latest_sell=ref, price=None, lowest_price=None, price_usd=None, price_latest=ref,
-        price_median=None, price_real=ref, price_real_24h=None, price_real_7d=None, price_real_30d=None,
-        price_safe=ref, price_min=min(used) if used else None, price_max=max(used) if used else None,
-        prices=tuple(PriceQuote(market=_MARKET_LABEL.get(p["market"], p["market"]), price=p["price"],
-                                quantity=p.get("listings") or p.get("volume")) for p in prices),
-        sold_24h=row.get("volume_24h"), sold_7d=None, sold_30d=None, sold_total=None,
-        offer_volume=sum(p.get("listings") or 0 for p in prices) or None,
-        buy_order_volume=None, buy_order_price=None, hours_to_sold=None,
-        marketable=asset.get("marketable"), tradable=asset.get("tradable"), trade_lock_days=None,
-        steam_url=None)
+        paint_index=pi, marketable=asset.get("marketable"), tradable=asset.get("tradable"),
+        variants=(Variant(paint_index=pi, phase=asset["phase"]),) if pi is not None and asset.get("phase") else ())
+    return dataclasses.replace(base, **{k: v for k, v in own.items() if v is not None and v != ()})
 
 
 async def compose(items: list[dict[str, Any]]) -> list[SkinCard]:
     names = sorted({i["market_hash_name"] for i in items})
     rows = await repo.market_rows(names)
     # Una tarjeta por asset, como steamwebapi: el `id` es el assetid y tiene que ser único.
-    return [_map_item(_steam_item(a, rows.get(a["market_hash_name"]))) for a in items]
+    return [own_adapter.overlay_card(_map_item(_steam_item(a, rows.get(a["market_hash_name"]))),
+                                     rows.get(a["market_hash_name"])) for a in items]
 
 
 async def _wait(request_id: int, timeout: float) -> tuple[str, str | None]:
