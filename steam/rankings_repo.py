@@ -20,7 +20,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
-from .cap_history_repo import get_supabase
+from .cap_history_repo import get_supabase, storage_call
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -53,7 +53,7 @@ class RankingRepo:
             )
             return resp.data or []
 
-        return await asyncio.to_thread(_do)
+        return await storage_call(_do)
 
     async def fetch_prices(self, names: list[str]) -> list[dict]:
         """`name`, `price_latest`, `updated_at` de las filas cuyo nombre esté en `names`.

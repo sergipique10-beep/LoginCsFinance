@@ -54,13 +54,15 @@ class TtlCache(dict):
         return cls(policy.ttl, empty_ttl=policy.empty_ttl, fail_ttl=policy.fail_ttl,
                    max_entries=policy.max_entries, name=name)
 
-    def fresh(self, key: Any, now: float | None = None, *, empty_ttl: float | None = None) -> Any:
+    def fresh(self, key: Any, now: float | None = None, *, empty_ttl: float | None = None,
+              ttl: float | None = None) -> Any:
+        """`ttl` sustituye al de la caché para esta lectura (COST-06: la fuente propia sirve 300 s)."""
         entry = self.get(key)
         if entry is not None:
             value, ts = entry
             if empty_ttl is None:
                 empty_ttl = self.empty_ttl
-            ttl = empty_ttl if empty_ttl is not None and not value else self.ttl
+            ttl = empty_ttl if empty_ttl is not None and not value else (self.ttl if ttl is None else ttl)
             if (time.monotonic() if now is None else now) - ts < ttl:
                 self.hits += 1
                 return value

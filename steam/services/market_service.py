@@ -9,24 +9,27 @@ from typing import Any, TypeVar
 
 import httpx
 
+import settings
+from steam import own_source_repo
+from steam.adapters import own_adapter
 from steam.cache.history_cache import _topmovers_raw_cache
 from steam.cache.market_cache import (
     _item_price_cache, _market_index_cache, _market_prices_cache, _search_cache,
 )
 from steam.adapters.steam_adapter import adapt_items, adapt_market_index
 from steam.api import steam_client
-from steam.errors.handling import degraded, log_degraded
+from steam.errors.handling import degraded, log_degraded, reason_of
 from steam.domain.models import Fetched, SkinCard
 from steam.domain.normalizers import names_match
 from steam.domain.rules import (
     is_sticker_slab,
 )
 from steam.errors import (
-    QuotaExhausted, SourceTimeout, SourceUnavailable, UpstreamError,
+    QuotaExhausted, SourceTimeout, SourceUnavailable, StorageError, UpstreamError,
 )
 from steam.mappers.item_mapper import _map_item
 from steam.mappers.market_index_mapper import _map_market_index_point
-from steam.services import catalog_service, pricing_service
+from steam.services import cap_history_service, catalog_service, pricing_service, rankings_service
 
 from steam.services.rankings_service import _MOVERS_SELECT
 from steam.utils.strings import lower_key
@@ -34,6 +37,13 @@ from steam.utils.strings import lower_key
 logger = logging.getLogger("uvicorn.error")
 
 _SEARCH_LIMIT = 30
+
+# COST-06: en modo `own` las mismas cachés llevan claves `own:` y 300 s de frescura (la fuente cambia
+# cada 15 min; el índice, que con steamwebapi valía un día, aquí también). El stale no caduca.
+_OWN_TTL = 300
+# Mercado del API → fuente(s) de `market_current.prices` (D6). El de market.csgo se llama `csgotm`
+# de cara fuera (como en `VALID_MARKETS`) y `marketcsgo` en la BD y en `externalPrices`.
+_OWN_MARKETS = {"skinport": ("skinport", "skinport_sales"), "csgotm": ("marketcsgo",), "buff": ("buff",)}
 
 _T = TypeVar("_T")
 
@@ -55,16 +65,129 @@ def search_cache_key(namespace: str, query: str) -> str:
     return f"{namespace}:{lower_key(query)}"
 
 
-def _stale_or_raise(flow: str, stale: _T | None, exc: QuotaExhausted) -> Fetched[_T]:
+def _stale_or_raise(flow: str, stale: _T | None, exc: QuotaExhausted | StorageError) -> Fetched[_T]:
     """SEC-16 — 402 de steamwebapi: mejor un dato caducado que un error, porque la
-    cuota no vuelve hasta el día 10. Sin caché, el 402 sube y la ruta da 503."""
+    cuota no vuelve hasta el día 10. Sin caché, el 402 sube y la ruta da 503.
+    COST-06 — igual con `StorageError` (Supabase caído en modo own): sin stale, 503, nunca 500."""
     if stale is not None:
-        return degraded(flow, "quota", "stale", stale)
+        return degraded(flow, reason_of(exc), "stale", stale)
     raise exc
+
+
+# ── Fuente propia (PRICE_SOURCE=own, COST-06) ─────────────────────────────────
+
+async def _own_search(client: httpx.AsyncClient, query: str) -> Fetched[list[SkinCard]]:
+    cache_key = "own:" + search_cache_key("market", query)
+    now = time.monotonic()
+    hit = _search_cache.fresh(cache_key, now, ttl=_OWN_TTL)
+    if hit is not None:
+        return Fetched(hit)
+    try:
+        rows = await own_source_repo.search_current(query, _SEARCH_LIMIT)
+    except StorageError as exc:
+        return _stale_or_raise("search", _search_cache.stale(cache_key), exc)
+    result = []
+    for row in rows:
+        item = own_adapter.item_from_current(row)
+        if (item.price_latest_sell or 0) > 0 and not is_sticker_slab(item):
+            result.append(own_adapter.card_from_current(row))
+    await catalog_service.fetch_static_images(client)
+    catalog_service.enrich_images_from_cache(result)
+    _search_cache.put(cache_key, result, now)
+    return Fetched(result)
+
+
+async def _own_item_full(client: httpx.AsyncClient, query: str) -> Fetched[SkinCard | None]:
+    cache_key = "own:" + lower_key(query)
+    now = time.monotonic()
+    hit = _item_price_cache.fresh(cache_key, now, ttl=_OWN_TTL)
+    if hit is not None:
+        return Fetched(hit)
+    try:
+        row = await own_source_repo.current_row(query)
+    except StorageError as exc:
+        return _stale_or_raise("item_price", _item_price_cache.stale(cache_key), exc)
+    if row is None:
+        return Fetched(None)
+    item = own_adapter.card_from_current(row)
+    await catalog_service.fetch_static_images(client)
+    catalog_service.enrich_images_from_cache([item])
+    _item_price_cache.put(cache_key, item, now)
+    return Fetched(item)
+
+
+def _own_history(points: list[dict]) -> list[dict]:
+    """Puntos de `cap_history` → `MarketIndexPoint`. `change` es el % frente al punto anterior;
+    `volume` queda a 0 (el histórico propio no guarda ventas por punto)."""
+    out, prev = [], None
+    for p in points:
+        price = p.get("v") or 0.0
+        out.append({"date": p["ts"], "price": price, "change": (price / prev - 1) * 100 if prev else 0.0, "volume": 0})
+        prev = price or None
+    return out
+
+
+async def _own_index(client: httpx.AsyncClient, tf: str) -> Fetched[dict]:
+    cache_key = f"own:{tf}"
+    now = time.monotonic()
+    hit = _market_index_cache.fresh(cache_key, now, ttl=_OWN_TTL)
+    if hit is not None:
+        return Fetched(hit)
+    try:
+        last = await cap_history_service.latest_point() or {}
+        # "24h" (el defecto de la ruta) no es un tf de cap-history: se sirve el más corto.
+        points = await cap_history_service.get_cap_history(tf if tf in cap_history_service._CAP_TF_MAP else "7d")
+        hot = (await rankings_service.get_movers())["hot"]
+    except StorageError as exc:
+        return _stale_or_raise("market_index", _market_index_cache.stale(cache_key), exc)
+    top = hot[0] if hot else None
+    rarity = None
+    if top:
+        await catalog_service.fetch_static_images(client)
+        rarity = catalog_service.rarity_from_cache(top["name"])
+    result = {
+        "turnover24h": last.get("turnover24h") or 0.0,
+        "sold24h": last.get("sold24h") or 0,
+        "hottestItem": {
+            "name": top["name"] if top else "—",
+            "change24h": (top["priceDelta24h"] or 0.0) if top else 0.0,
+            "price": top["priceLatest"] if top else None,
+            "rarity": rarity[0] if rarity else None,
+            "rarityColor": rarity[1] if rarity else None,
+        },
+        "history": _own_history(points),
+    }
+    _market_index_cache.put(cache_key, result, now)
+    return Fetched(result)
+
+
+async def _own_prices(market: str, name: str | None, currency: str | None) -> Fetched[Any]:
+    """Precio de `name` en `market`, de `market_current.prices` (USD; `currency` se ignora). La forma
+    es la del passthrough: `[{market_hash_name, price}]`. Sin `name` (la lista entera de un mercado
+    son ~36 k filas) o con un mercado que el worker no tiene, `[]`."""
+    cache_key = f"own:{market}:{lower_key(name)}:{lower_key(currency) or 'usd'}"
+    now = time.monotonic()
+    hit = _market_prices_cache.fresh(cache_key, now, ttl=_OWN_TTL)
+    if hit is not None:
+        return Fetched(hit)
+    data: list[dict] = []
+    if name and market in _OWN_MARKETS:
+        try:
+            row = await own_source_repo.current_row(name)
+        except StorageError as exc:
+            return _stale_or_raise("market_prices", _market_prices_cache.stale(cache_key), exc)
+        quotes = [p["price"] for src in _OWN_MARKETS[market] for p in (row or {}).get("prices") or []
+                  if p.get("market") == src and p.get("price") is not None]
+        if row and quotes:
+            data = [{"market_hash_name": row["market_hash_name"], "price": quotes[0]}]
+    _market_prices_cache.put(cache_key, data, now)
+    return Fetched(data)
 
 
 async def search_market(client: httpx.AsyncClient, query: str) -> Fetched[list[SkinCard]]:
     """GET /market/items: búsqueda por nombre con el shape completo y caché de 5 min."""
+    if settings.PRICE_SOURCE == "own":
+        return await _own_search(client, query)
     cache_key = search_cache_key("market", query)
     now = time.monotonic()
     hit = _search_cache.fresh(cache_key, now)
@@ -95,6 +218,8 @@ async def search_market(client: httpx.AsyncClient, query: str) -> Fetched[list[S
 async def get_item_full(client: httpx.AsyncClient, query: str) -> Fetched[SkinCard | None]:
     """GET /market/price: un item con el shape completo de _map_item (liquidez y
     volumen incluidos), o None si la búsqueda no trae el nombre exacto."""
+    if settings.PRICE_SOURCE == "own":
+        return await _own_item_full(client, query)
     cache_key = lower_key(query)
     now = time.monotonic()
     hit = _item_price_cache.fresh(cache_key, now)
@@ -126,6 +251,8 @@ async def get_item_full(client: httpx.AsyncClient, query: str) -> Fetched[SkinCa
 
 
 async def get_market_index(client: httpx.AsyncClient, tf: str) -> Fetched[dict]:
+    if settings.PRICE_SOURCE == "own":
+        return await _own_index(client, tf)
     cache_key = tf
     now = time.monotonic()
     hit = _market_index_cache.fresh(cache_key, now)
@@ -178,6 +305,8 @@ async def get_market_index(client: httpx.AsyncClient, tf: str) -> Fetched[dict]:
 async def get_market_prices(client: httpx.AsyncClient, market: str, name: str | None,
                             currency: str | None) -> Fetched[Any]:
     """GET /market/prices: passthrough de /market/{market}/prices, caché de 5 min."""
+    if settings.PRICE_SOURCE == "own":
+        return await _own_prices(market, name, currency)
     cache_key = f"{market}:{lower_key(name)}:{lower_key(currency) or 'usd'}"
     now = time.monotonic()
     hit = _market_prices_cache.fresh(cache_key, now)

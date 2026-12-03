@@ -34,7 +34,7 @@ _T = TypeVar("_T")
 
 # Lo que lanzan api/, adapters/ y services/ y una ruta debe traducir. Lo que no esté aquí
 # (un KeyError, un TypeError) es un bug y debe salir como 500, no disfrazado de 502.
-SOURCE_ERRORS = (UpstreamError, InvalidPayload, UnexpectedPayload, HistoryBusy)
+SOURCE_ERRORS = (UpstreamError, InvalidPayload, UnexpectedPayload, HistoryBusy, StorageError)
 # Lo que un service captura cuando la fuente falla y tiene un camino de degradación
 # (stale, respaldo, vacío). `HistoryBusy` no está: es del llamador que no puede esperar.
 DEGRADABLE = (UpstreamError, InvalidPayload, UnexpectedPayload)
@@ -90,6 +90,8 @@ def http_error_for(exc: BaseException, *, timeout_status: int = 502) -> HTTPExce
         seconds = math.ceil(retry_after) if retry_after else RETRY_AFTER_DEFAULT
         return HTTPException(status_code=503, detail=UPSTREAM_RATE_LIMIT_DETAIL,
                              headers={"Retry-After": str(seconds)})
+    if isinstance(exc, StorageError):   # COST-06: Supabase caído en modo own, sin stale que servir
+        return HTTPException(status_code=503, detail="Market storage unavailable")
     if isinstance(exc, SourceTimeout):
         return HTTPException(status_code=timeout_status, detail="Steam request timed out")
     if isinstance(exc, SourceUnavailable):

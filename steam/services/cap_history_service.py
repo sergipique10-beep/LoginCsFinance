@@ -91,6 +91,13 @@ async def get_cap_history(tf: str) -> list[dict]:
     return _downsample(rows, _CAP_BUCKET_MAP[tf])
 
 
+async def latest_point() -> dict | None:
+    """Última fila cruda de la tabla del índice (COST-06: `turnover24h` y `sold24h` de /market/index
+    en modo own). Ventana de 48 h por si el worker lleva horas sin escribir."""
+    rows = await fetch_range(datetime.now(timezone.utc) - timedelta(hours=48))
+    return rows[-1] if rows else None
+
+
 # ── Ticks (crons externos) ────────────────────────────────────────────────────
 
 async def capture_cap_snapshot(client: httpx.AsyncClient) -> dict:

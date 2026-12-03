@@ -80,4 +80,4 @@ async def fetch_range(cutoff: datetime) -> list[dict]:
         )
         return resp.data or []
 
-    return await asyncio.to_thread(_do)
+    return await storage_call(_do)
