@@ -31,11 +31,12 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
+import settings
 from settings import ALERTS_LOOKUP_CAP, ALERTS_MAX_PER_USER
 from steam.services import price_capture_service
-from steam import price_history_repo
+from steam import own_source_repo, price_history_repo
 from steam.domain.rules import canonical_price
-from steam.errors import QuotaExhausted
+from steam.errors import QuotaExhausted, StorageError
 from steam.rankings_repo import movers_repo, trending_repo
 from notifications import repo as notif_repo
 from notifications.service import send_to_tokens
@@ -51,6 +52,9 @@ MAX_NAME_LEN = 200
 CACHED_PRICE_MAX_AGE = timedelta(hours=6)
 # Una consulta a /item por skin y día como máximo.
 LOOKUP_MIN_INTERVAL = timedelta(hours=24)
+# COST-06: con PRICE_SOURCE=own el worker recalcula la referencia cada ~15 min; una
+# ref de más de 1 h significa worker parado, y la skin no se evalúa en ese tick (§ 4.2).
+OWN_PRICE_MAX_AGE = timedelta(hours=1)
 # PUSH-10: un tick a la vez. El bucle interno y el POST del workflow comparten
 # proceso; sin esto dos evaluaciones solapadas podrían mandar la misma push dos veces.
 _tick_lock = asyncio.Lock()
@@ -88,7 +92,10 @@ def _parse_ts(value) -> datetime | None:
 
 async def _cached_prices(names: list[str]) -> dict[str, float]:
     """Precio por skin desde las tablas de rankings, ignorando filas viejas.
-    movers primero (se reemplaza entero en cada tick); trending como respaldo."""
+    movers primero (se reemplaza entero en cada tick); trending como respaldo.
+    Con PRICE_SOURCE=own, `market_current.ref_price_usd` con `ref_ts` de la última hora."""
+    if settings.PRICE_SOURCE == "own":
+        return await _own_cached_prices(names)
     cutoff = datetime.now(timezone.utc) - CACHED_PRICE_MAX_AGE
     prices: dict[str, float] = {}
     for ranking in (movers_repo, trending_repo):
@@ -105,6 +112,25 @@ async def _cached_prices(names: list[str]) -> dict[str, float]:
                 price = 0
             if price > 0 and ts is not None and ts >= cutoff:
                 prices.setdefault(row["name"], price)
+    return prices
+
+
+async def _own_cached_prices(names: list[str]) -> dict[str, float]:
+    try:
+        rows = await own_source_repo.market_rows(names)
+    except StorageError as exc:  # sin precio, nada se dispara; la rueda avanza igual
+        logger.warning("[alerts] lectura de market_current falló: %s", exc)
+        return {}
+    cutoff = datetime.now(timezone.utc) - OWN_PRICE_MAX_AGE
+    prices: dict[str, float] = {}
+    for name, row in rows.items():
+        ts = _parse_ts(row.get("ref_ts"))
+        try:
+            price = float(row.get("ref_price_usd") or 0)
+        except (TypeError, ValueError):
+            price = 0
+        if price > 0 and ts is not None and ts >= cutoff:
+            prices[name] = price
     return prices
 
 
@@ -142,7 +168,13 @@ async def create_alert(
     # los rankings la resuelven gratis y, si tampoco, un lookup (1 req de cuota,
     # solo en creación). En cualquier caso se registra en tracked_skins para
     # que entre en la captura diaria.
-    if not await price_history_repo.is_tracked(market_hash_name):
+    if settings.PRICE_SOURCE == "own":
+        # Basta con que la skin exista en market_current, aunque su ref no esté fresca.
+        if await own_source_repo.current_row(market_hash_name) is None:
+            raise PriceUnavailable("Precio no disponible ahora mismo, inténtalo más tarde")
+        if not await price_history_repo.is_tracked(market_hash_name):
+            await price_history_repo.register_tracked([market_hash_name], "alert")
+    elif not await price_history_repo.is_tracked(market_hash_name):
         price = (await _cached_prices([market_hash_name])).get(market_hash_name)
         if price is None:
             try:
@@ -205,7 +237,8 @@ async def _evaluate_alerts(http_client: httpx.AsyncClient) -> dict:
     prices = await _cached_prices(names)
     errors = 0
     quota_exhausted = False
-    for name in names:
+    # COST-06: en modo own no hay lookup de respaldo; sin ref fresca, la skin espera al siguiente tick.
+    for name in ([] if settings.PRICE_SOURCE == "own" else names):
         if name in prices or not _lookup_due(alerts, name):
             continue
         try:
