@@ -63,6 +63,26 @@ Avisos:
 - Tras cada deploy: `curl https://cs-finance-api-next.onrender.com/` → 200 y
   `curl -X POST https://cs-finance-api-next.onrender.com/auth/dev-token` → 404.
 
+## `PRICE_SOURCE`: el corte de precios (COST-06)
+
+Interruptor único entre los precios de steamwebapi (`steamwebapi`, por defecto) y los que calcula el worker del VPS (`own`). Nada cambia en producción mientras valga `steamwebapi`.
+
+| Superficie | Con `own` |
+|---|---|
+| `/market/movers`, `/market/trending`, `/market/cap-history` | Sin cambio en Render: leen las mismas tablas de Supabase, que desde el corte escribe el worker (`MARKET_*_TABLE` del `.env` del VPS) |
+| `/market/index` | Se compone de cap-history y movers (las tablas de arriba), sin steamwebapi |
+| `/market/items`, `/market/price`, inventario | `market_current` (tarjeta en `card`, D1) |
+| `/item/history` | Solo `precios_historicos`; `market` e `interval` se ignoran (D2) |
+| `/market/providers`, `/market/prices` | Lista estática {skinport, csgotm, buff}; otro mercado → 400 (D6) |
+| Alertas | `market_current.ref_price_usd` con `ref_ts` de la última hora; sin ref fresca la skin espera al siguiente tick. Crear exige que la skin exista en `market_current` (si no, `PriceUnavailable`) |
+| `/internal/{cap,trending,enrich,movers,price}-tick` | **410** tras validar el token (sin token, 401). `alerts-tick`, `news-tick`, `broadcast` y `rag-ingest` no cambian (D5) |
+
+Cachés: claves `own:` con 300 s de frescura. Si Supabase cae se sirve el dato caducado o, sin él, 503 (nunca 500).
+
+**Activar:** `PRICE_SOURCE=own` en Render (primero en `cs-finance-api-next`, ensayo B7). El runbook completo del corte (SQL, `.env` del VPS, workflows, APK) está en `tools/cost06/README.md` del repo meta.
+
+**Marcha atrás:** `PRICE_SOURCE=steamwebapi` en Render y reactivar los workflows `cap-tick`, `market-tick` y `price-tick` (`gh workflow enable`). Solo funciona mientras el plan de steamwebapi siga activo: sin cuota, el modo `steamwebapi` no tiene de dónde leer.
+
 ## Angular environment files
 
 Two environment files control where HTTP calls go:
