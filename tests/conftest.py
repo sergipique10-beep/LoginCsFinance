@@ -13,6 +13,7 @@ from stores import _auth_codes, _nonces, _rate_store
 from steam.cache.user_cache import _inventory_cache, _inventory_refresh_cooldown
 from auth import refresh_repo
 from steam import inventory_snapshot_repo
+from steam import own_source_repo
 
 STEAM_ID = "test_steam_id"
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -25,6 +26,14 @@ def payload():
     def _load(name: str):
         return json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
     return _load
+
+@pytest.fixture(autouse=True)
+def _fake_market_age(monkeypatch):
+    """COST-08: `GET /` lee la edad de market_current; ningún test la pide al Supabase real.
+    La caché de 60 s es de módulo: se vacía para que no pase de un test a otro."""
+    monkeypatch.setattr(own_source_repo, "_latest_market_update", lambda: None)
+    monkeypatch.setattr(own_source_repo, "_age_cache", None)
+
 
 # PERF-14: la tabla inventory_snapshots, en memoria. steam_id → (items, captured_at).
 SNAPSHOT_DB: dict[str, tuple[list, str]] = {}

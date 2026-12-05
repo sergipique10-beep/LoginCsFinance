@@ -5,11 +5,16 @@ petición) y lee lo que el worker dejó (`OWN_INVENTORY_TABLE`, `steam_profiles`
 `market_current`). DDL en docs/sql/{fetch_requests,steam_profiles,inventory_snapshots_shadow,
 market_current}.sql. Mismo cliente y traducción de errores que el resto (`storage_call`).
 """
+import asyncio
+import logging
+import time
+from datetime import datetime, timezone
 from typing import Any, cast
 
 from settings import MARKET_CURRENT_TABLE, OWN_INVENTORY_TABLE
 from steam.cap_history_repo import get_supabase, storage_call
 
+logger = logging.getLogger("uvicorn.error")
 PRIO_INTERACTIVE, PRIO_ALERT, PRIO_BACKGROUND = 0, 1, 2
 
 
@@ -90,6 +95,41 @@ async def current_row(name: str) -> dict[str, Any] | None:
         rows = _rows(resp)
         return rows[0] if rows else None
     return await storage_call(_do)
+
+
+_AGE_TTL_S = 60.0
+_age_cache: tuple[float, int | None] | None = None   # (monotonic de la lectura, minutos)
+
+
+def _latest_market_update() -> str | None:
+    """`max(updated_at)` de market_current. Sin índice en esa columna: ~25 k filas, y con la
+    caché de 60 s es como mucho una lectura por minuto."""
+    resp = (get_supabase().table(MARKET_CURRENT_TABLE).select("updated_at")
+            .order("updated_at", desc=True).limit(1).execute())
+    rows = _rows(resp)
+    return rows[0]["updated_at"] if rows else None
+
+
+async def market_age_min() -> int | None:
+    """COST-08: minutos desde la última escritura del worker en market_current, para `GET /`.
+
+    None sin filas o si la lectura falla por lo que sea: el health de Render no puede caer por
+    datos. El resultado, fallo incluido, se cachea 60 s: `GET /` es público y no debe
+    convertirse en una lectura (ni en un reintento) por petición."""
+    global _age_cache
+    now = time.monotonic()
+    if _age_cache is not None and now - _age_cache[0] < _AGE_TTL_S:
+        return _age_cache[1]
+    age: int | None = None
+    try:
+        ts = await asyncio.to_thread(_latest_market_update)
+        if ts:
+            delta = datetime.now(timezone.utc) - datetime.fromisoformat(ts)
+            age = max(int(delta.total_seconds() // 60), 0)
+    except Exception as exc:   # ponytail: el health no distingue causas; el log sí
+        logger.warning("[health] market_age_min no disponible: %s", type(exc).__name__)
+    _age_cache = (now, age)
+    return age
 
 
 async def delete_for_user(steam_id: str) -> None:
