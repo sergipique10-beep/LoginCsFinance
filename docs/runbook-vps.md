@@ -178,3 +178,59 @@ avisos llega a Kuma todavía: solo `backup.log`.
   80 % (`DISK_MAX_PCT`). Lo lanza un cron de root cada 5 min (línea en la cabecera del script); el token va en
   `KUMA_PUSH_TOKENS` como `disk=<token>`. Si el disco ya está por encima al instalarlo, el primer aviso es real:
   la mitad del uso es de otros stacks del host (IRIS/n8n), no del worker.
+
+## Incidencias (COST-08)
+
+Primero mirar **qué edad tienen los datos** y **qué dice el worker**, en este orden:
+
+```bash
+curl -s https://cs-finance-api.onrender.com/ | jq .market_age_min   # minutos desde la última escritura en market_current
+$C ps                                                              # worker, scheduler, inventory: Up y healthy
+$C logs --since=2h worker | grep -E '\[source-health\]|\[breaker\]|\[market-sync\]'
+```
+
+`[source-health]` solo escribe cuando una fuente cambia de estado (`state=fail error=…` / `state=ok tras N fallos`)
+y `[breaker]` cuando un host abre o cierra el circuito, así que pocas líneas bastan para saber desde cuándo.
+`market_age_min` lo cachea Render 60 s y vale `null` si Supabase no responde. El monitor HTTP de Kuma avisa a partir
+de 60 min.
+
+### El worker no escribe (`market_age_min` crece)
+
+1. `$C ps`: si `worker` o `scheduler` no están `Up`, `$C up -d` y mirar `$C logs --tail=200 <servicio>`.
+   Sin `scheduler` no se encola nada aunque `worker` esté vivo.
+2. Si están `Up`: buscar `[market-sync] job=compute_reference` en los logs. Un error repetido ahí es el que
+   para `market_current`; las fuentes pueden estar bien.
+3. Disco lleno (monitor `disk`): Timescale deja de aceptar escrituras. Liberar espacio (dumps viejos de
+   `/opt/csfinance/backups`) antes de reiniciar nada.
+4. Mientras tanto la app sirve el último precio sin error: no hace falta tocar Render salvo que vaya para largo
+   (horas) → marcha atrás del corte, abajo.
+
+### Skinport en 429, bloqueado o sin permiso (COST-13)
+
+- Un 429 no abre el breaker (lo gestiona el cooldown del gate); un 5xx o la red, sí, a los 5 fallos seguidos
+  (`[breaker] host=api.skinport.com closed -> open`, reintenta a los 300 s).
+- La referencia se calcula con las fuentes que queden (market.csgo, csgotrader): baja `ref_confidence`, no se para.
+  `market_age_min` sigue sano, así que el aviso es el monitor push del job de Skinport.
+- Si el corte viene de Skinport (respuesta negativa a COST-13 o bloqueo persistente), no hay flag para apagarla
+  todavía: abrir issue para la fuente opcional y revisar el índice, que usa `skinport_sales`.
+
+### Steam bloquea la IP (COST-14)
+
+Ya ocurrió: Steam bloquea el rango de Hetzner. La respuesta es el modo `client` (`INVENTORY_SOURCE=client` en Render):
+el móvil descarga su inventario y lo sube a `POST /inventory/upload`. El worker no habla con Steam para precios.
+
+### Marcha atrás del corte de precios
+
+`PRICE_SOURCE=steamwebapi` en Render y reactivar los workflows `cap-tick`, `market-tick` y `price-tick`
+(`gh workflow enable <nombre> -R mstne03/LoginCsFinance`). Solo sirve mientras el plan de steamwebapi tenga cuota.
+Detalle en `docs/configuration.md` § `PRICE_SOURCE`.
+
+### Supabase pausado o caído
+
+- Síntomas: `market_age_min: null` en `GET /`, `[source-health] … state=fail` en los jobs que escriben en Supabase
+  (`compute_reference`, `compute_rankings`, `compute_index`) y, con `PRICE_SOURCE=own`, la app sirve la caché
+  caducada o responde 503.
+- El plan gratuito pausa el proyecto tras días sin actividad: reactivarlo desde el panel de Supabase
+  (proyecto `cs-finance`). El worker reintenta solo en el siguiente tick; no hay que reiniciarlo.
+- La Timescale del VPS sigue guardando cotizaciones durante la caída: al volver Supabase, el siguiente
+  `compute_reference` vuelve a escribir las filas que cambiaron.
