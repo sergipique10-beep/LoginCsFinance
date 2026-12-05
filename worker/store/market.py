@@ -1,10 +1,13 @@
 """Escritura y lectura de precios en la Timescale del VPS (COST-03). Esquema: deploy/vps/schema.sql."""
 import asyncio
 import datetime as dt
+import logging
 from typing import Any
 
 from worker.models import CatalogItem, Quote
 from worker.pricing.reference import Reference
+
+log = logging.getLogger(__name__)
 
 # Un lote entero en una sentencia: actualiza market_latest (seen_at siempre; ts y valores solo si
 # cambian) y escribe en la serie market_quotes únicamente las cotizaciones cuyo valor ha cambiado.
@@ -54,18 +57,24 @@ on conflict (market_hash_name) do update set weapon = excluded.weapon, category 
   updated_at = now()
 """
 
+# `prev` lee la fila ANTES del upsert (la CTE y el INSERT ven la misma instantánea): devuelve los
+# fallos seguidos que llevaba la fuente, o NULL si es nueva, para loguear solo las transiciones.
 SOURCE_OK = """
+with prev as (select consecutive_failures from source_health where source = $1)
 insert into source_health (source, last_ok_at, last_status, consecutive_failures, updated_at)
 values ($1, now(), 200, 0, now())
 on conflict (source) do update set last_ok_at = now(), last_status = 200, consecutive_failures = 0,
   updated_at = now()
+returning (select consecutive_failures from prev)
 """
 
 SOURCE_FAIL = """
+with prev as (select consecutive_failures from source_health where source = $1)
 insert into source_health (source, last_error_at, last_error, consecutive_failures, updated_at)
 values ($1, now(), $2, 1, now())
 on conflict (source) do update set last_error_at = now(), last_error = $2,
   consecutive_failures = source_health.consecutive_failures + 1, updated_at = now()
+returning (select consecutive_failures from prev)
 """
 
 
@@ -130,12 +139,17 @@ async def recent_inventory_names(pool: Any, min_price: float) -> list[str]:
 
 async def source_ok(pool: Any, source: str) -> None:
     async with pool.acquire() as conn:
-        await conn.execute(SOURCE_OK, source)
+        prev = await conn.fetchval(SOURCE_OK, source)
+    if prev:   # COST-08: solo la transición fail→ok; ok→ok sería una línea por tick
+        log.info("[source-health] source=%s state=ok tras %d fallos", source, prev)
 
 
 async def source_fail(pool: Any, source: str, error: str) -> None:
+    error = error[:500]
     async with pool.acquire() as conn:
-        await conn.execute(SOURCE_FAIL, source, error[:500])
+        prev = await conn.fetchval(SOURCE_FAIL, source, error)
+    if not prev:   # ok→fail (o fuente nueva). El SecretFilter del handler raíz enmascara claves.
+        log.warning("[source-health] source=%s state=fail error=%s", source, error)
 
 
 # ---------------------------------------------------------------- rankings e índice (COST-05)
