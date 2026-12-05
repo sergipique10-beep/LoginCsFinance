@@ -141,7 +141,9 @@ async def fetch_once(state: Any) -> dict[str, Any] | None:
 async def run(state: Any, stop: asyncio.Event, poll_s: float = 3.0, idle_s: float = 1.0) -> None:
     """Bucle del proceso `inventory`: ingress cada `poll_s` y fetcher continuo, latido a Kuma por minuto."""
     async def ingress() -> None:
-        last_beat = 0.0
+        # -inf y no 0.0: monotonic() cuenta desde el arranque de la máquina, y con menos de 60 s
+        # encendida (runner de CI, VPS recién reiniciado) el primer latido no salía.
+        last_beat = float("-inf")
         while not stop.is_set():
             try:
                 n = await ingress_once(state)

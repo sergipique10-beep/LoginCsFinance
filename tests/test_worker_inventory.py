@@ -265,6 +265,7 @@ async def test_bucle_run_para_con_stop(stores, monkeypatch):
         pushed.append(a[1])
         return True
     monkeypatch.setattr(job.health, "push", push)
+    monkeypatch.setattr(job.time, "monotonic", lambda: 5.0)   # máquina recién arrancada (CI)
     st = make_state(lambda r: httpx.Response(200, json=inventory_payload()), Stub(pending=[
         {"id": 1, "kind": "inventory", "steam_id": "5", "prio": 0, "created_at": "x"}]))
     stop = asyncio.Event()
