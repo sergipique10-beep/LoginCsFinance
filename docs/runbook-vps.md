@@ -222,7 +222,7 @@ el móvil descarga su inventario y lo sube a `POST /inventory/upload`. El worker
 ### Marcha atrás del corte de precios
 
 `PRICE_SOURCE=steamwebapi` en Render y reactivar los workflows `cap-tick`, `market-tick` y `price-tick`
-(`gh workflow enable <nombre> -R mstne03/LoginCsFinance`). Solo sirve mientras el plan de steamwebapi tenga cuota.
+(`gh workflow enable <nombre>` desde el clon de `LoginCsFinance`). Solo sirve mientras el plan de steamwebapi tenga cuota.
 Detalle en `docs/configuration.md` § `PRICE_SOURCE`.
 
 ### Supabase pausado o caído

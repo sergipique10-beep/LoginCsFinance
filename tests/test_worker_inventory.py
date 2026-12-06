@@ -2,6 +2,7 @@
 import asyncio
 import os
 import struct
+import time
 from types import SimpleNamespace
 
 import fakeredis
@@ -265,7 +266,9 @@ async def test_bucle_run_para_con_stop(stores, monkeypatch):
         pushed.append(a[1])
         return True
     monkeypatch.setattr(job.health, "push", push)
-    monkeypatch.setattr(job.time, "monotonic", lambda: 5.0)   # máquina recién arrancada (CI)
+    # Máquina recién arrancada (CI). Solo la referencia del módulo: parchear time.monotonic
+    # global para el reloj de asyncio y los sleep no terminan nunca.
+    monkeypatch.setattr(job, "time", SimpleNamespace(monotonic=lambda: 5.0, time=time.time))
     st = make_state(lambda r: httpx.Response(200, json=inventory_payload()), Stub(pending=[
         {"id": 1, "kind": "inventory", "steam_id": "5", "prio": 0, "created_at": "x"}]))
     stop = asyncio.Event()
