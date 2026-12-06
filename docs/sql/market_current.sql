@@ -33,6 +33,11 @@ create index if not exists market_current_name_trgm
 -- Rankings por turnover (trending/movers, COST-05).
 create index if not exists market_current_turnover
     on public.market_current (turnover_24h desc nulls last);
+-- Edad del mercado para `GET /` (COST-08). Sin él, max(updated_at) era un seq scan de 3,5 s
+-- (116 MB por el jsonb) y PostgREST cortaba la mitad de las lecturas. En producción se creó
+-- con `concurrently` para no bloquear al worker.
+create index if not exists market_current_updated_at
+    on public.market_current (updated_at desc);
 
 alter table public.market_current enable row level security;
 
