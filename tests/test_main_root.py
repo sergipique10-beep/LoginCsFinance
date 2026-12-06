@@ -4,6 +4,7 @@ Es la alarma principal tras el corte: si el worker se para, la app enseña preci
 sin ningún error. El health de Render no puede caer por datos, y `HEAD /` (el pinger de
 PERF-07) no genera lecturas."""
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -58,7 +59,8 @@ def test_head_no_consulta_supabase(client, latest):
 def test_cache_60s(client, latest, monkeypatch):
     latest["value"] = datetime.now(timezone.utc).isoformat()
     reloj = {"t": 1000.0}
-    monkeypatch.setattr(own_source_repo.time, "monotonic", lambda: reloj["t"])
+    # Solo la referencia del módulo: congelar time.monotonic global para el reloj de asyncio (EL-32).
+    monkeypatch.setattr(own_source_repo, "time", SimpleNamespace(monotonic=lambda: reloj["t"]))
 
     client.get("/")
     reloj["t"] += 59
