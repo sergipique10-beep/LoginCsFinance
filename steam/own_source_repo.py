@@ -102,8 +102,8 @@ _age_cache: tuple[float, int | None] | None = None   # (monotonic de la lectura,
 
 
 def _latest_market_update() -> str | None:
-    """`max(updated_at)` de market_current. Sin índice en esa columna: ~25 k filas, y con la
-    caché de 60 s es como mucho una lectura por minuto."""
+    """`max(updated_at)` de market_current. Depende del índice `market_current_updated_at`:
+    sin él es un seq scan de ~49 k filas (3,5 s) y PostgREST corta la lectura (EL-33)."""
     resp = (get_supabase().table(MARKET_CURRENT_TABLE).select("updated_at")
             .order("updated_at", desc=True).limit(1).execute())
     rows = _rows(resp)
@@ -127,7 +127,8 @@ async def market_age_min() -> int | None:
             delta = datetime.now(timezone.utc) - datetime.fromisoformat(ts)
             age = max(int(delta.total_seconds() // 60), 0)
     except Exception as exc:   # ponytail: el health no distingue causas; el log sí
-        logger.warning("[health] market_age_min no disponible: %s", type(exc).__name__)
+        logger.warning("[health] market_age_min no disponible: %s %s", type(exc).__name__,
+                       getattr(exc, "code", None))
     _age_cache = (now, age)
     return age
 
