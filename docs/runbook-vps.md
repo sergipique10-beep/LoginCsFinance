@@ -203,7 +203,22 @@ de 60 min.
 3. Disco lleno (monitor `disk`): Timescale deja de aceptar escrituras. Liberar espacio (dumps viejos de
    `/opt/csfinance/backups`) antes de reiniciar nada.
 4. Mientras tanto la app sirve el último precio sin error: no hace falta tocar Render salvo que vaya para largo
-   (horas) → marcha atrás del corte, abajo.
+   (horas). Ya no hay marcha atrás a steamwebapi (abajo).
+5. Si la parada cruzó las **00:05 UTC**, ese día no hay cierre en el histórico: `daily_close` no recupera
+   ejecuciones perdidas. Relanzarlo a mano lo rellena, porque siempre calcula el día anterior y escribe
+   con upsert (pasó el 2026-12-07, tras la prueba de C3):
+
+   ```bash
+   $C exec -T scheduler python -c "exec('import asyncio
+from worker.broker import broker
+from worker.jobs.rankings import daily_close
+async def m():
+    await broker.startup(); await daily_close.kiq(); await broker.shutdown()
+asyncio.run(m())')"
+   ```
+
+   Solo sirve el mismo día de la parada: al día siguiente calcularía otro día. Para un día más antiguo hay que
+   llamar a `run_daily_close` con la fecha.
 
 ### Skinport en 429, bloqueado o sin permiso (COST-13)
 
@@ -221,9 +236,10 @@ el móvil descarga su inventario y lo sube a `POST /inventory/upload`. El worker
 
 ### Marcha atrás del corte de precios
 
-`PRICE_SOURCE=steamwebapi` en Render y reactivar los workflows `cap-tick`, `market-tick` y `price-tick`
-(`gh workflow enable <nombre>` desde el clon de `LoginCsFinance`). Solo sirve mientras el plan de steamwebapi tenga cuota.
-Detalle en `docs/configuration.md` § `PRICE_SOURCE`.
+**Ya no existe.** Desde el 2026-11-29 steamwebapi está en el plan Free (10 peticiones al mes), así que volver a
+`PRICE_SOURCE=steamwebapi` dejaría la app sin precios. Los problemas tras el corte se arreglan hacia delante.
+El mecanismo, por si se contratara un plan de pago: `PRICE_SOURCE=steamwebapi` en Render y reactivar los workflows
+`cap-tick`, `market-tick` y `price-tick` (`gh workflow enable <nombre>`). Detalle en `docs/configuration.md` § `PRICE_SOURCE`.
 
 ### Supabase pausado o caído
 
