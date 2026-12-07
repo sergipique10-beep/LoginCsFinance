@@ -29,6 +29,15 @@ def test_tarjeta_con_card_lleva_deltas_y_liquidez():
     assert {p["market"] for p in c["externalPrices"]} == {"skinport", "buff"}
 
 
+def test_sin_ventas_en_skinport_la_liquidez_es_desconocida():
+    """Las ventas salen solo de Skinport, que da 0 en el 93 % del catálogo (2026-12-07). Un 0 ahí
+    es «no lo sabemos», no «nadie lo vende»: la liquidez queda en None en vez de un 0-14 % falso."""
+    row = {**ROW, "volume_24h": 0, "card": {**CARD, "sold24h": 0, "sold7d": 0}}
+    c = own_adapter.card_from_current(row)
+    assert c["liquidityScore"] is None and c["liquidityBreakdown"] is None
+    assert c["priceLatest"] == 30.0
+
+
 def test_fila_sin_card_da_precio_sin_deltas():
     c = own_adapter.card_from_current({"market_hash_name": "X", "ref_price_usd": 5.0, "prices": [], "card": None})
     assert c["priceLatest"] == 5.0 and c["priceDelta7d"] is None and c["name"] == "X"
