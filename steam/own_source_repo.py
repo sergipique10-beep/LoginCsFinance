@@ -79,7 +79,13 @@ async def market_rows(names: list[str], chunk: int = 200) -> dict[str, dict[str,
 
 async def search_current(query: str, limit: int) -> list[dict[str, Any]]:
     """COST-06: búsqueda por nombre en `market_current`. `%`, `_` y la barra invertida se buscan
-    literales (se escapan para `ilike`); orden por facturación 24 h, los nulos al final."""
+    literales (se escapan para `ilike`); orden por facturación 24 h, los nulos al final.
+
+    pg_trgm solo saca trigramas de letras y cifras: con menos de 3 el índice no filtra y Postgres
+    relee toda la tabla (5-7 s por el jsonb, 503 en `next`). El front ya exige 3 caracteres; aquí
+    se responde vacío sin consultar, para que nadie pueda lanzar esa lectura a mano."""
+    if sum(c.isalnum() for c in query) < 3:
+        return []
     pattern = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
     def _do() -> list[dict[str, Any]]:

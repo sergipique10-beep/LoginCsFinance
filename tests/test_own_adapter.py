@@ -1,6 +1,8 @@
 """COST-06 · B2: adaptador de `market_current` (steam/adapters/own_adapter.py) y su repo."""
 from types import SimpleNamespace
 
+import pytest
+
 from steam import own_source_repo as repo
 from steam.adapters import own_adapter
 from steam.domain.models import SkinCard
@@ -83,6 +85,16 @@ async def test_search_current_escapa_comodines(monkeypatch):
     assert ("ilike", ("market_hash_name", r"%50\%\_off\\x%"), {}) in sb.calls
     assert ("order", ("turnover_24h",), {"desc": True, "nullsfirst": False}) in sb.calls
     assert ("limit", (20,), {}) in sb.calls
+
+
+@pytest.mark.parametrize("q", ["%", "%%%", "★ -", "a_b"])
+async def test_search_current_sin_trigramas_no_consulta(monkeypatch, q):
+    """pg_trgm ignora lo no alfanumérico: sin 3 letras o cifras el índice no filtra y Postgres
+    relee toda la tabla (5-7 s, 503 en `next` el 2026-12-07). Se responde vacío sin consultar."""
+    def boom():
+        raise AssertionError("no debe consultar Supabase")
+    monkeypatch.setattr(repo, "get_supabase", boom)
+    assert await repo.search_current(q, 20) == []
 
 
 async def test_current_row(monkeypatch):
