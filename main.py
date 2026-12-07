@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 import uvicorn
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from settings import (
@@ -19,6 +19,7 @@ from settings import (
 from middleware import SecurityHeadersMiddleware
 from auth.router import router as auth_router
 from steam.routes import router as steam_router
+from steam import own_source_repo
 from steam.services.catalog_service import fetch_static_images
 from notifications.router import router as notifications_router
 from alerts.router import router as alerts_router
@@ -59,10 +60,16 @@ async def lifespan(app: FastAPI):
             "STEAM_API_KEY no está configurada — "
             "los endpoints de Steam Web API no funcionarán"
         )
-    if not (SUPABASE_URL and SUPABASE_SERVICE_KEY and CAP_TICK_TOKEN):
+    _cap_missing = [name for name, value in (("SUPABASE_URL", SUPABASE_URL),
+                                              ("SUPABASE_SERVICE_KEY", SUPABASE_SERVICE_KEY),
+                                              ("CAP_TICK_TOKEN", CAP_TICK_TOKEN)) if not value]
+    if _cap_missing:
+        # Nombrar solo lo que falta: el aviso antiguo listaba las tres y hacía creer que Supabase
+        # estaba sin configurar cuando solo faltaba el token del tick (COST-12, servicio `next`).
         logger.warning(
-            "SUPABASE_URL / SUPABASE_SERVICE_KEY / CAP_TICK_TOKEN incompletas — "
-            "el histórico del índice de precio (cap-history) no funcionará"
+            "%s no está configurada — "
+            "el histórico del índice de precio (POST /internal/cap-tick) no funcionará",
+            " / ".join(_cap_missing),
         )
     if not (REVIEW_USER and REVIEW_PASSWORD and REVIEW_STEAM_ID):
         logger.info("[startup] review-login desactivado (REVIEW_USER/PASSWORD/STEAM_ID incompletos)")
@@ -132,7 +139,7 @@ app.add_middleware(
     allow_methods=["GET", "POST", "DELETE"],  # DELETE: /alerts/{id}
     allow_headers=["Authorization", "Content-Type"],
     # PERF-14: sin esto el WebView no deja leer las cabeceras del inventario degradado.
-    expose_headers=["X-Inventory-Stale", "X-Inventory-Captured-At"],
+    expose_headers=["X-Inventory-Stale", "X-Inventory-Captured-At", "X-Inventory-Needs-Upload"],
 )
 app.add_middleware(SecurityHeadersMiddleware)
 app.include_router(auth_router)
@@ -148,9 +155,14 @@ app.include_router(stats_router)
 # HEAD además de GET: los pingers gratuitos (UptimeRobot) solo hacen HEAD (PERF-07).
 # `commit`: el SHA desplegado (Render lo inyecta en RENDER_GIT_COMMIT). Lo lee
 # deploy-smoke.yml para esperar al deploy NUEVO y no dar por bueno el anterior (AOS-02).
+# `market_age_min` (COST-08): minutos desde la última escritura del worker en market_current;
+# null si no se puede leer. Solo en GET: el HEAD del pinger no genera lecturas.
 @app.api_route("/", methods=["GET", "HEAD"])
-def root():
-    return {"status": "ok", "commit": os.environ.get("RENDER_GIT_COMMIT")}
+async def root(request: Request):
+    body: dict[str, object] = {"status": "ok", "commit": os.environ.get("RENDER_GIT_COMMIT")}
+    if request.method == "GET":
+        body["market_age_min"] = await own_source_repo.market_age_min()
+    return body
 
 
 if __name__ == "__main__":

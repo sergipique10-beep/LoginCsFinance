@@ -13,7 +13,10 @@ from pathlib import Path
 
 import httpx
 
+import settings
 from settings import PRICE_LOOKUP_CAP, PRICE_DAILY_BUDGET
+from steam import own_source_repo
+from steam.adapters import own_adapter
 from steam.api import steam_client
 from steam.api.steam_client import _history_limiter
 from steam.adapters.steam_adapter import adapt_item
@@ -46,7 +49,11 @@ async def seed_tracked() -> int:
 async def lookup_item(client: httpx.AsyncClient, name: str) -> SteamItem | None:
     """GET /item?market_hash_name=<name> vía el limiter compartido: el item como modelo
     interno, o None si la respuesta no trae ninguno.
-    Público: lo usan alerts/ (creación y tick) además de `capture`."""
+    Público: lo usan alerts/ (creación y tick) además de `capture`.
+    COST-06: con PRICE_SOURCE=own sale de `market_current`, sin tocar steamwebapi ni el limiter."""
+    if settings.PRICE_SOURCE == "own":
+        row = await own_source_repo.current_row(name)
+        return own_adapter.item_from_current(row) if row else None
     await _history_limiter.acquire()
     data = await steam_client.item(client, name)
     raw = data[0] if isinstance(data, list) and data else data

@@ -1,0 +1,2 @@
+# Los scripts se ejecutan en el VPS: un  en `set -eu` los rompe (COST-15).
+*.sh text eol=lf

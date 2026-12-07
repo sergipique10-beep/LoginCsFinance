@@ -3,9 +3,10 @@ service (`steam/services/`) y traducir sus errores a HTTP. La lógica vive en lo
 """
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 
+import settings
 from settings import CAP_TICK_TOKEN, PRICE_TICK_TOKEN
 from auth.service import market_rate_limit, require_jwt, token_matches
-from ..domain.catalog import VALID_MARKETS
+from ..domain.catalog import valid_markets
 from ..errors import UpstreamError
 from ..errors.handling import SOURCE_ERRORS, http_error_for
 from ..services import fx_service
@@ -19,6 +20,14 @@ router = APIRouter()
 def _require_cap_token(x_cap_token: str | None) -> None:
     if not token_matches(x_cap_token, CAP_TICK_TOKEN):
         raise HTTPException(status_code=401, detail="Invalid or missing cap-tick token")
+    _gone_if_own()
+
+
+def _gone_if_own() -> None:
+    """COST-06 (D5): con PRICE_SOURCE=own los precios los captura el worker del VPS; los ticks
+    de precio de Render ya no existen. Va después del token: sin él se sigue viendo un 401."""
+    if settings.PRICE_SOURCE == "own":
+        raise HTTPException(status_code=410, detail="Tick retirado: los precios los captura el worker (PRICE_SOURCE=own)")
 
 
 @router.get("/market/movers", dependencies=[Depends(market_rate_limit)], summary="Top movers del mercado CS2 (hot & cold 24 h)")
@@ -137,6 +146,7 @@ async def price_tick(
 ):
     if not token_matches(x_price_tick_token, PRICE_TICK_TOKEN):
         raise HTTPException(status_code=401, detail="Token inválido")
+    _gone_if_own()
     return await price_capture_run(request.app.state.http_client)
 
 
@@ -166,10 +176,11 @@ async def get_market_prices(
     user: dict = Depends(require_jwt),
 ):
     market = market.lower().strip()
-    if market not in VALID_MARKETS:
+    valid = valid_markets()
+    if market not in valid:
         raise HTTPException(
             status_code=400,
-            detail=f"Unknown market '{market}'. Valid: {', '.join(sorted(VALID_MARKETS))}",
+            detail=f"Unknown market '{market}'. Valid: {', '.join(sorted(valid))}",
         )
     try:
         return (await market_service.get_market_prices(

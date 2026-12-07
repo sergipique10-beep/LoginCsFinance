@@ -2,8 +2,11 @@
 feature: steam
 files:
   - steam/cap_history_repo.py
+  - steam/own_source_repo.py
+  - steam/services/own_inventory_service.py
   - steam/adapters/__init__.py
   - steam/adapters/_common.py
+  - steam/adapters/own_adapter.py
   - steam/adapters/buff_adapter.py
   - steam/adapters/csfloat_adapter.py
   - steam/adapters/fx_adapter.py
@@ -163,3 +166,18 @@ tick (`[catalog]`, `[item-history]`, `[market-items]`, `[market-prices]`, `[mark
 
 El detalle por función (con número de línea aproximado) está en el primer comentario de
 CAL-09 en Plane.
+
+## Fuente propia
+
+Con `PRICE_SOURCE=own` (COST-06) el mercado sale de `market_current` y no de steamwebapi.
+`steam/adapters/own_adapter.py` convierte una fila en `SteamItem` (`item_from_current`) y en
+`SkinCard` (`card_from_current`, que pasa por `_map_item`: el contrato con el front no cambia).
+
+- La columna `market_current.card` (jsonb) la publica el worker (`compute_rankings`): trae los
+  deltas 24 h/7 d/30 d, `buffPrice` y el catálogo, que Render no puede calcular.
+- Una fila sin `card` (el nombre aún no pasó por `compute_rankings`) sirve el precio de
+  referencia sin deltas; nunca lanza.
+- `overlay_card` pone los deltas a la tarjeta de un asset del inventario sin perder su float, su
+  id ni su imagen. El inventario en modo `client` gana así los deltas (antes «N/A»).
+- `own_source_repo.search_current` busca con `ilike` escapando `%`, `_` y la barra invertida
+  (el usuario las busca literales), orden `turnover_24h desc nulls last`; `current_row` es `eq`.

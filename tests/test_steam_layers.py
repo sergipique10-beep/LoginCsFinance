@@ -62,6 +62,13 @@ FORBIDDEN = {
 }
 
 
+# COST-06: `own_adapter` es el punto de composición de la fuente propia (como `own_inventory_service`):
+# su `card_from_current` pasa la fila por `_map_item` para que el contrato con el front sea el mismo.
+ALLOWED = {("adapters", "own_adapter.py", "steam.mappers.item_mapper"),
+           ("adapters", "own_adapter.py", "steam.mappers.item_mapper._map_item"),
+           ("adapters", "own_adapter.py", "steam.mappers")}
+
+
 @pytest.mark.parametrize("layer", sorted(FORBIDDEN))
 def test_orden_de_dependencias(layer):
     folder = ROOT / "steam" / layer
@@ -72,6 +79,7 @@ def test_orden_de_dependencias(layer):
         for p in folder.glob("*.py")
         for m in _imports(p)
         if any(m == bad or m.startswith(bad + ".") for bad in FORBIDDEN[layer])
+        if (layer, p.name, m) not in ALLOWED
     )
     assert offenders == []
 
