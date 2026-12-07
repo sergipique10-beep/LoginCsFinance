@@ -20,6 +20,13 @@ def _float(v: Any) -> float | None:
     return float(v) if v is not None else None
 
 
+def _sales(v: Any) -> Any:
+    """Ventas de Skinport (la única fuente de ventas): un 0 es «no lo sabemos», no «nadie vende».
+    Skinport es pequeño y da 0 en el 93 % del catálogo; tratarlo como dato hundía la liquidez a un
+    0-14 % falso. Con None la liquidez queda sin calcular. La fuente real es COST-18."""
+    return v or None
+
+
 def item_from_current(row: dict[str, Any]) -> SteamItem:
     """Parte de mercado (y catálogo, si hay `card`) de una fila de `market_current`."""
     c = row.get("card") or {}
@@ -40,7 +47,7 @@ def item_from_current(row: dict[str, Any]) -> SteamItem:
         price_safe=ref, price_min=min(used) if used else None, price_max=max(used) if used else None,
         prices=tuple(PriceQuote(market=_MARKET_LABEL.get(p["market"], p["market"]), price=p["price"],
                                 quantity=p.get("listings") or p.get("volume")) for p in prices),
-        sold_24h=row.get("volume_24h"), sold_7d=c.get("sold7d"), sold_30d=c.get("sold30d"), sold_total=None,
+        sold_24h=_sales(row.get("volume_24h")), sold_7d=_sales(c.get("sold7d")), sold_30d=c.get("sold30d"), sold_total=None,
         offer_volume=sum(p.get("listings") or 0 for p in prices) or None,
         buy_order_volume=None, buy_order_price=None, hours_to_sold=None,
         marketable=None, tradable=None, trade_lock_days=None, steam_url=c.get("steamUrl"))
