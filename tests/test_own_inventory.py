@@ -59,6 +59,11 @@ class FakeRepo:
         for n, f in dict(request=request, request_state=request_state, load_snapshot=load_snapshot,
                          load_profile=load_profile, market_rows=market_rows).items():
             mp.setattr(repo, n, f)
+        self.registered = []
+
+        async def register_seen(names, source):
+            self.registered.append((names, source))
+        mp.setattr(own.price_history_repo, "register_seen", register_seen)
         mp.setattr(own, "POLL_S", 0)
         return self
 
@@ -276,6 +281,8 @@ def test_upload_decodifica_y_guarda_con_el_sub(client, client_mode):
     assert r.status_code == 200, r.text
     [(sid, items)] = client_mode.saved
     assert sid == STEAM_ID and [i["assetid"] for i in items] == ["1", "2"]
+    [(names, source)] = client_mode.registered
+    assert names == sorted({i["market_hash_name"] for i in items}) and source == "inventory"
     knife = items[0]
     assert (knife["paint_seed"], knife["paint_index"], knife["phase"]) == (661, 418, "Phase 1")
     assert abs(knife["float_value"] - 0.07) < 1e-9
