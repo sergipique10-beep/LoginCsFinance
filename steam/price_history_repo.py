@@ -6,13 +6,18 @@ Cliente cacheado module-level con service_role (bypassa RLS), patrón
 steam/cap_history_repo.py.
 """
 import asyncio
+import logging
 from datetime import datetime, timezone
 from typing import Any, cast
 
 from supabase import create_client, Client
 
 from settings import SUPABASE_URL, SUPABASE_SERVICE_KEY
+from steam import own_source_repo
 from steam.cap_history_repo import storage_call
+from steam.errors import StorageError
+
+logger = logging.getLogger("uvicorn.error")
 
 _TRACKED = "tracked_skins"
 _PRICES = "precios_historicos"
@@ -69,6 +74,28 @@ async def register_tracked(names: list[str], source: str) -> None:
 
     # Best-effort en /inventory y trending-tick: un fallo sale como StorageError.
     await storage_call(_do)
+
+
+# Tope de `register_seen`: lo dispara el usuario y el worker escribe una fila por skin y día.
+# ponytail: tope global; cupo por usuario si alguien llega a llenarlo.
+TRACKED_MAX = 5000
+
+
+async def register_seen(names: list[str], source: str) -> None:
+    """Registra lo que un usuario sube o consulta, para que el worker le guarde histórico.
+
+    Solo nombres que existen en `market_current` (llegan del cliente) y solo por debajo de
+    `TRACKED_MAX`. Best-effort: un fallo de Supabase no rompe la petición.
+    """
+    if not names:
+        return
+    try:
+        if await storage_call(_count_tracked) >= TRACKED_MAX:
+            logger.warning("[price] tracked_skins en el tope (%s), no se registra (%s)", TRACKED_MAX, source)
+            return
+        await register_tracked(list(await own_source_repo.market_rows(names)), source)
+    except StorageError as exc:
+        logger.warning("[price] registro de skins vistas (%s) falló: %s", source, exc)
 
 
 async def fetch_tracked(limit: int, before: str | None = None) -> list[str]:
@@ -206,10 +233,11 @@ async def is_tracked(name: str) -> bool:
 
 async def count_tracked() -> int:
     """Número de filas en tracked_skins (para el seed idempotente)."""
-    def _do() -> int:
-        resp = (get_supabase().table(_TRACKED)
-                .select("market_hash_name", count="exact")
-                .execute())
-        return resp.count or 0
+    return await asyncio.to_thread(_count_tracked)
 
-    return await asyncio.to_thread(_do)
+
+def _count_tracked() -> int:
+    resp = (get_supabase().table(_TRACKED)
+            .select("market_hash_name", count="exact")
+            .execute())
+    return resp.count or 0

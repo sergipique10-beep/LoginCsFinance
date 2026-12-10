@@ -157,6 +157,7 @@ tick (`[catalog]`, `[item-history]`, `[market-items]`, `[market-prices]`, `[mark
 | Catálogo de imágenes | una fuente caída o ilegible | se cargan las demás | invisible | conservar | `catalog` · `reason_of(exc)` (`served=empty`, una por fuente) |
 | Inventario | snapshot de Supabase no se puede leer/guardar | la lectura sigue; sin snapshot que servir | invisible | conservar (PERF-14, best-effort) | `inventory_snapshot` · `storage` |
 | `/inventory`, `trending-tick` | `register_tracked` falla (Supabase) | la respuesta sigue; la skin no entra en la captura diaria | `tracked: 0` en el tick | conservar (best-effort) | `tracked_register` · `storage` |
+| `/inventory/upload`, `/item/history` sin serie (`PRICE_SOURCE=own`) | `register_seen` falla o `tracked_skins` en el tope (5000) | la respuesta sigue; la skin no acumula histórico | solo log `[price]` | conservar (best-effort) | — |
 | `price-tick` | el lookup de una skin falla | se marca intentada, sin punto ese día | `errors` en la respuesta | conservar (PERF-11) | `price_capture` · `reason_of(exc)` |
 | Noticias | JSON que no es dict / ilegible | 502 | 502 | resuelto (CLEAN-15) | — |
 | Noticias | og:image falla o la página no lo trae | `imageUrl: ""` | invisible | conservar | `news_image` · `reason_of(exc)` o `no_og_tag` (solo con URL) |
