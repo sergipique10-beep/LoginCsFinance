@@ -147,9 +147,27 @@ la caída del 2026-11-12 (COST-15).
 
 **Backups (`backup.sh`, COST-15):** no vuelca si el espacio libre no llega a 2 × el último dump
 (`backup ABORTADO` en `backup.log`); borra el `.part` si el volcado falla (`backup FALLIDO`) y los
-huérfanos al empezar; conserva los 3 dumps más recientes (`BACKUP_KEEP`). Probado en
-`tests/test_backup_sh.py` (`deploy/vps/test-backup.sh`, con un `docker` falso). Ninguno de los dos
-avisos llega a Kuma todavía: solo `backup.log`.
+huérfanos al empezar. Tras cada dump bueno lo sube **cifrado con restic** a la Storage Box
+(`u746264`, BX11, Helsinki; alias `storagebox` en `/root/.ssh/config`, clave
+`/root/.ssh/storagebox`, puerto 23) y aplica allí la retención: 7 diarios, 4 semanales y 6
+mensuales. En local queda **un** dump (`BACKUP_KEEP=1`). Si la subida falla, `backup OFFSITE
+FALLIDO` y no rota nada en local. Probado en `tests/test_backup_sh.py` (`deploy/vps/test-backup.sh`,
+con `docker` y `restic` falsos). Si `KUMA_PUSH_TOKENS` trae `backup=<token>`, avisa a Kuma (monitor
+push `backup`, intervalo 26 h); sin él, solo `backup.log`.
+
+⚠️ **La contraseña del repositorio** está en `/root/.restic-pass` (600) **y en el gestor de
+contraseñas de Marc**. Sin ella los backups no se pueden descifrar: perder el VPS sin esa copia es
+perderlo todo. La ruta del repositorio es **relativa** (`sftp:storagebox:csfinance`): el SFTP de la
+Storage Box es un chroot y `/csfinance` da `SSH_FX_FAILURE`.
+
+```bash
+R="restic -r sftp:storagebox:csfinance --password-file /root/.restic-pass"
+sudo $R snapshots                                   # qué hay fuera
+sudo $R check                                       # integridad del repositorio
+sudo $R restore latest --target /tmp/r              # trae el último dump a /tmp/r/opt/csfinance/backups/
+```
+
+Para restaurar la BD a partir de ese dump, § Restaurar un backup (y su aviso de espacio).
 
 ## Operación
 

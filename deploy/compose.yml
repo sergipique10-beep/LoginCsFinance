@@ -40,7 +40,9 @@ services:
     logging: *logging
 
   timescaledb:
-    image: timescale/timescaledb:latest-pg16
+    # Versión fija (COST-15): `latest-pg16` podía subir la extensión en un `pull` sin migración
+    # (`ALTER EXTENSION timescaledb UPDATE`). La que corre el 2026-12-10. Subirla a mano y probada.
+    image: timescale/timescaledb:2.30.2-pg16
     restart: unless-stopped
     # Sin telemetría a Timescale (el job 1 fallaba 44 de 44 veces y es un envío a terceros). COST-15.
     command: ["postgres", "-c", "timescaledb.telemetry_level=off"]
