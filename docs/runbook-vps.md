@@ -126,11 +126,15 @@ siguiente ejecución del job: antes, un backup restaurable (§ Restaurar un back
 ## Restaurar un backup
 
 El `pg_dump` avisa de FK circulares en el catálogo de Timescale: es normal, pero la restauración
-tiene que ir entre `timescaledb_pre_restore()` y `timescaledb_post_restore()`:
+tiene que ir entre `timescaledb_pre_restore()` y `timescaledb_post_restore()`, **en un solo hilo**
+(con `-j 4` falla la FK `dimension_slice_chunk_id_fkey`) y con el rol `worker` ya creado (los jobs
+de Timescale son suyos: sin él, `COPY failed for table "bgw_job": role "worker" does not exist`).
+En el VPS el rol existe; en otra máquina, `create role worker` antes. Probado el 2026-12-10 en
+Docker Desktop con el dump de ese día: 6,5 min y recuentos idénticos a producción (COST-15).
 
 ```bash
 $C exec -T timescaledb createdb -U postgres restaurada
-$C exec -T timescaledb psql -U postgres -d restaurada -c "create extension timescaledb; select timescaledb_pre_restore();"
+$C exec -T timescaledb psql -U postgres -d restaurada -c "create extension if not exists timescaledb; select timescaledb_pre_restore();"
 $C exec -T timescaledb pg_restore -U postgres -d restaurada < /opt/csfinance/backups/csfinance-AAAA-MM-DD.dump
 $C exec -T timescaledb psql -U postgres -d restaurada -c "select timescaledb_post_restore();"
 $C exec -T timescaledb psql -U postgres -d restaurada -c \
