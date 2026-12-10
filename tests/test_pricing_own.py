@@ -15,6 +15,10 @@ def own(monkeypatch):
     monkeypatch.setattr(settings, "PRICE_SOURCE", "own")
     _item_history_cache.clear()
     _market_lookup_cache.clear()
+
+    async def no_register(names, source):
+        pass
+    monkeypatch.setattr(price_history_repo, "register_seen", no_register)
     return monkeypatch
 
 
@@ -29,6 +33,22 @@ async def test_own_history_ignora_market_e_interval(own):
     b = await pricing_service.get_item_history(None, NAME, "60", "csfloat", 35, limiter_timeout=1)
     assert a.data == b.data == [{"date": "2026-12-01", "price": 30.0, "volume": 0}]
     assert len(calls) == 1   # la segunda sale de la caché: market e interval no entran en la clave
+
+
+@pytest.mark.parametrize("points, expected", [([], [([NAME], "viewed")]),
+                                              ([{"date": "2026-12-01", "price": 1.0, "volume": 0}], [])])
+async def test_own_history_sin_serie_registra_la_skin(own, points, expected):
+    calls = []
+
+    async def since(name, iso):
+        return points
+
+    async def register(names, source):
+        calls.append((names, source))
+    own.setattr(price_history_repo, "fetch_prices_since", since)
+    own.setattr(price_history_repo, "register_seen", register)
+    await pricing_service.get_item_history(None, NAME, "10", None, 365, limiter_timeout=1)
+    assert calls == expected
 
 
 async def test_own_history_rango_por_days(own):

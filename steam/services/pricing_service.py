@@ -226,7 +226,10 @@ async def get_item_history(client: httpx.AsyncClient, name: str, interval: str, 
     market = lower_key(market) or None
     days = max(1, min(days, 365))  # el frontend pide por timeframe; acotar el rango
     if settings.PRICE_SOURCE == "own":
-        return Fetched(await _own_history(name, days))   # D2: `market` e `interval` se ignoran
+        own = await _own_history(name, days)   # D2: `market` e `interval` se ignoran
+        if not own:   # sin serie: que el worker empiece a guardarla
+            await price_history_repo.register_seen([name], "viewed")
+        return Fetched(own)
     cache_key = f"{name}:{interval}:{market or 'steam'}:{days}"
     now = time.monotonic()
     hit = _item_history_cache.fresh(cache_key, now)

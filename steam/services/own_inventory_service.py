@@ -24,6 +24,7 @@ from typing import Any
 
 from settings import INVENTORY_WAIT_S, OWN_FRESH_H, PROFILE_WAIT_S
 from steam import own_source_repo as repo
+from steam import price_history_repo
 from steam.adapters import own_adapter
 from steam.cache.user_cache import _inventory_cache, _profile_cache
 from steam.domain.models import Fetched, ProfileData, SkinCard, SteamItem, Variant
@@ -158,6 +159,7 @@ async def ingest_upload(steam_id: str, raw: dict[str, Any]) -> Fetched[Any]:
     items, n_certs, failed = await asyncio.to_thread(_decode_upload, raw)
     captured = dt.datetime.now(dt.UTC).isoformat()
     await repo.save_snapshot(steam_id, items, captured)
+    await price_history_repo.register_seen(sorted({i["market_hash_name"] for i in items}), "inventory")
     cards = await compose(items)
     _inventory_cache.put(steam_id, cards, time.monotonic())
     logger.info("[inventory] upload steam_id=%s items=%s certs=%s certs_failed=%s decode_missing_ratio=%s",
