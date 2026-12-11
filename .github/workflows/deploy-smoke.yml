@@ -4,6 +4,9 @@ name: deploy-smoke
 # `commit` = RENDER_GIT_COMMIT; antes el bucle salia con la version vieja, revision
 # 2026-10-04 I-4) y comprueba lo que AGENTS.md § Despliegue pide a mano: /auth/dev-token da 404
 # (SEC-02: el 2026-09-26 estuvo abierto en produccion por faltar ENV=production).
+# EL-34: con Auto-Deploy en `checksPass`, Render esperaba a este mismo check y este esperaba a
+# Render (interbloqueo). Ahora el smoke DISPARA el deploy con el Deploy Hook de Render y
+# Auto-Deploy queda en Off: el gate del CI se mantiene (este workflow solo corre con `ci` verde).
 on:
   workflow_run:
     workflows: [ci]
@@ -14,6 +17,11 @@ on:
 permissions:
   contents: read
 
+# Dos pushes seguidos: el segundo espera al primero en vez de pisarle el deploy.
+concurrency:
+  group: deploy-smoke
+  cancel-in-progress: false
+
 jobs:
   smoke:
     # Solo pushes a master (un pull_request desde una rama llamada `master` en un fork tambien
@@ -22,13 +30,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Esperar a que Render despliegue este commit y comprobar
+      - name: Disparar el deploy de este commit, esperar a que Render lo sirva y comprobar
         env:
           BASE_URL: ${{ secrets.BACKEND_BASE_URL }}
+          # Secreto: quien tenga la URL puede lanzar deploys. Nunca imprimirla ni usar `set -x`.
+          DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
           WANT: ${{ github.event.workflow_run.head_sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -u
           [ -n "$BASE_URL" ] || { echo "::error::falta el secret BACKEND_BASE_URL"; exit 1; }
+          # El hook despliega la punta de master, no un SHA concreto: si master ya avanzo, este
+          # commit lo verificara la ejecucion del push siguiente.
+          HEAD_SHA=$(gh api "repos/${{ github.repository }}/commits/master" --jq .sha)
+          if [ "$HEAD_SHA" != "$WANT" ]; then
+            echo "::notice::master ya esta en $HEAD_SHA (posterior a $WANT): lo verifica su propia ejecucion"
+            exit 0
+          fi
+          if [ -n "$DEPLOY_HOOK" ]; then
+            curl -fsS --max-time 30 -X POST -o /dev/null "$DEPLOY_HOOK" || { echo "::error::el Deploy Hook de Render ha fallado"; exit 1; }
+            echo "deploy disparado"
+          else
+            # ponytail: sin el secret se comporta como antes (espera al Auto-Deploy); quitar el
+            # fallback cuando RENDER_DEPLOY_HOOK_URL este creado y Auto-Deploy en Off.
+            echo "::warning::falta el secret RENDER_DEPLOY_HOOK_URL: se espera al Auto-Deploy de Render"
+          fi
           echo "esperando a que / devuelva commit=$WANT"
           got=""
           for i in $(seq 1 24); do
@@ -36,7 +62,7 @@ jobs:
             [ "$got" = "$WANT" ] && break
             echo "  ($i/24) desplegado: ${got:-sin respuesta}"; sleep 30
           done
-          [ "$got" = "$WANT" ] || { echo "::error::tras 12 min Render sirve '${got:-nada}', no $WANT. ¿Auto-Deploy desactivado o deploy fallido?"; exit 1; }
+          [ "$got" = "$WANT" ] || { echo "::error::tras 12 min Render sirve '${got:-nada}', no $WANT. ¿Deploy fallido? Mira los logs del deploy en Render"; exit 1; }
           CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -X POST "$BASE_URL/auth/dev-token")
           [ "$CODE" = "404" ] || { echo "::error::/auth/dev-token devuelve $CODE: falta ENV=production en Render (SEC-02)"; exit 1; }
           echo "smoke OK: commit $WANT desplegado, /auth/dev-token 404"
