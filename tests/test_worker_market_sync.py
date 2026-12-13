@@ -253,7 +253,8 @@ async def test_supabase_upsert_por_lotes():
     calls = []
 
     class T:
-        def upsert(self, rows, on_conflict):
+        def upsert(self, rows, on_conflict, returning):
+            assert returning.value == "minimal"   # PERF-20: sin eco de filas
             calls.append((len(rows), on_conflict))
             return self
 
