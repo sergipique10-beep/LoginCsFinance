@@ -14,6 +14,7 @@ from steam.cache.user_cache import _inventory_cache, _inventory_refresh_cooldown
 from auth import refresh_repo
 from steam import inventory_snapshot_repo
 from steam import own_source_repo
+import counters
 
 STEAM_ID = "test_steam_id"
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -150,3 +151,26 @@ def steam_api(client, monkeypatch):
     monkeypatch.setattr(steam_client._history_limiter, "acquire", AsyncMock())
     yield fake
     _clear_caches()
+
+
+# OBS-05: contadores diarios, en memoria. metric → total.
+COUNTER_DB: dict[str, int] = {}
+
+
+@pytest.fixture(autouse=True)
+def _fake_counters(monkeypatch):
+    """Ningún test incrementa contadores en el Supabase real."""
+    COUNTER_DB.clear()
+
+    def _record(metric, by=1):
+        if by > 0:
+            COUNTER_DB[metric] = COUNTER_DB.get(metric, 0) + by
+
+    async def _increment(metric, by=1):
+        _record(metric, by)
+
+    monkeypatch.setattr(counters, "increment", _increment)
+    # Síncrono: la tarea en segundo plano de count() no tiene que terminar antes del assert.
+    monkeypatch.setattr(counters, "count", lambda metric, by=1: _record(metric, by))
+    yield
+    COUNTER_DB.clear()

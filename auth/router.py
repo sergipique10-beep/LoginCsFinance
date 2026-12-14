@@ -33,6 +33,7 @@ from auth.service import (
     session_store,
 )
 from auth import refresh_repo
+import counters
 from notifications import repo as notifications_repo
 from alerts import repo as alerts_repo
 from portfolio import repo as portfolio_repo
@@ -45,7 +46,7 @@ router = APIRouter()
 
 
 @router.get("/auth/steam", summary="Redirige al login de Steam")
-def steam_login(request: Request, platform: str = "web"):
+async def steam_login(request: Request, platform: str = "web"):
     _rate_limit(_get_client_ip(request))
 
     if platform == "android":
@@ -62,6 +63,7 @@ def steam_login(request: Request, platform: str = "web"):
         raise HTTPException(status_code=400, detail="Redirect origin not allowed")
 
     nonce = _issue_nonce(redirect_origin)
+    counters.count("auth_started")
     params = {
         "openid.ns": "http://specs.openid.net/auth/2.0",
         "openid.mode": "checkid_setup",
@@ -75,6 +77,17 @@ def steam_login(request: Request, platform: str = "web"):
 
 @router.get("/auth/steam/callback", summary="Callback OpenID de Steam — emite auth code")
 async def steam_callback(request: Request, nonce: str = ""):
+    # Embudo de login (OBS-05): cuántos vuelven de Steam con éxito y cuántos no.
+    try:
+        response = await _steam_callback(request, nonce)
+    except HTTPException:
+        counters.count("auth_callback_failed")
+        raise
+    counters.count("auth_callback_ok")
+    return response
+
+
+async def _steam_callback(request: Request, nonce: str) -> RedirectResponse:
     # 1. CSRF: verify nonce and recover the redirect_origin sealed at flow start
     redirect_origin = _consume_nonce(nonce) if nonce else None
     if redirect_origin is None:
@@ -116,6 +129,16 @@ async def steam_callback(request: Request, nonce: str = ""):
 
 @router.post("/auth/token", summary="Canjea el auth code por access token + refresh (cookie en web, cuerpo en nativo)")
 async def exchange_token(request: Request):
+    try:
+        response = await _exchange_token(request)
+    except HTTPException:
+        counters.count("auth_token_failed")
+        raise
+    counters.count("auth_completed")
+    return response
+
+
+async def _exchange_token(request: Request):
     _rate_limit(_get_client_ip(request))
 
     body = await request.json()
@@ -180,6 +203,7 @@ async def review_login(request: Request):
         raise HTTPException(status_code=401, detail="Invalid review credentials")
 
     access_token, refresh_token = await _issue_tokens(REVIEW_STEAM_ID)
+    counters.count("auth_review")  # aparte: el revisor de Google no es un usuario del embudo
     return _token_response(request, access_token, refresh_token)
 
 
