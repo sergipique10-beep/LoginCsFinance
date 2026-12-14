@@ -34,6 +34,13 @@ clave de steamwebapi viaja en `?key=` en las URLs salientes.
 Security & Privacy) tiene que estar activo. Si no, Sentry puede guardar la IP del remitente
 (Render).
 
+## Comprobar en producción
+
+`POST /internal/sentry-check` con la cabecera `X-Broadcast-Token` (el mismo token que
+`/internal/broadcast`) lanza un error a propósito. En Sentry tiene que aparecer un evento
+`RuntimeError: OBS-01 sentry-check steam_id=[steamid]`, con `environment=production` y sin
+cabeceras. Sin token responde 401, que no se reporta.
+
 ## Worker del VPS: no reporta a Sentry (decisión de OBS-01)
 
 - **Ya tiene alarma:** cada job captura sus excepciones y las publica en Kuma (`health.push`),

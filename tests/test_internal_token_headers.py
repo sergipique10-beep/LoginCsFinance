@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import alerts.router as alerts_router
+import main
 import auth.service as auth_service
 import notifications.router as notif_router
 import rag.router as rag_router
@@ -27,6 +28,7 @@ ENDPOINTS = [
     ("/internal/broadcast",    b"X-Broadcast-Token",   notif_router,  "BROADCAST_TOKEN"),
     ("/internal/rag-ingest",   b"X-Rag-Ingest-Token",  rag_router,    "RAG_INGEST_TOKEN"),
     ("/internal/alerts-tick",  b"X-Alerts-Tick-Token", alerts_router, "ALERTS_TICK_TOKEN"),
+    ("/internal/sentry-check", b"X-Broadcast-Token",   main,          "BROADCAST_TOKEN"),
 ]
 
 

@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 import uvicorn
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from settings import (
@@ -17,6 +17,7 @@ from settings import (
     COOKIE_SECURE, DEV_TOKEN_ENABLED, ENV, ALERTS_TICK_INTERVAL,
 )
 from middleware import SecurityHeadersMiddleware
+from auth.service import token_matches
 from auth.router import router as auth_router
 from steam.routes import router as steam_router
 from steam import own_source_repo
@@ -169,6 +170,15 @@ async def root(request: Request):
         body["market_age_min"] = await own_source_repo.market_age_min()
     return body
 
+
+# OBS-01: error provocado para comprobar en producción que Sentry recibe el evento y lo limpia.
+# Mismo token que /internal/broadcast (acción manual de Marc); sin token, 401 (no se reporta).
+@app.post("/internal/sentry-check", include_in_schema=False)
+async def sentry_check(x_broadcast_token: str | None = Header(default=None)):
+    if not token_matches(x_broadcast_token, BROADCAST_TOKEN):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    # El SteamID del mensaje es de prueba: en Sentry tiene que verse como [steamid].
+    raise RuntimeError("OBS-01 sentry-check steam_id=76561190000000000")
 
 if __name__ == "__main__":
     uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)
