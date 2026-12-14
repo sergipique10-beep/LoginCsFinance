@@ -137,3 +137,11 @@ def test_before_send_limpia_sin_sdk():
     assert out["request"] == {"url": "https://api/auth/refresh"}
     assert out["breadcrumbs"] == [{"data": {"url": "https://h/p"}}]
     assert observability.before_send({"message": f"x {SID}", "user": {"id": SID}}, {}) == {"message": "x [steamid]"}
+
+
+def test_sentry_check_con_token_lanza_el_error_de_prueba(client, monkeypatch):
+    """El endpoint de verificación en producción falla a propósito, y solo con el token."""
+    import main
+    monkeypatch.setattr(main, "BROADCAST_TOKEN", "secret123")
+    with pytest.raises(RuntimeError, match="sentry-check"):
+        client.post("/internal/sentry-check", headers={"X-Broadcast-Token": "secret123"})
