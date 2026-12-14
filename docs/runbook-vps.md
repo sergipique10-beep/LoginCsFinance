@@ -197,7 +197,8 @@ Para restaurar la BD a partir de ese dump, § Restaurar un backup (y su aviso de
   tiene que dar el número de monitores. Prueba: `$C stop worker`, esperar a que `noop` pase a DOWN (150 s de
   intervalo + 1 reintento ≈ 5 min), `$C start worker` → llegan el aviso de DOWN y el de UP.
 - Disco (COST-08): `deploy/vps/disk-check.sh` empuja `up`/`down` al monitor push `disk` según `df /` supere el
-  80 % (`DISK_MAX_PCT`). Lo lanza un cron de root cada 5 min (línea en la cabecera del script); el token va en
+  90 % (`DISK_MAX_PCT`; era 80 hasta COST-15: el régimen normal del host es 82-89 % y el monitor se
+  quedaba en `down` fijo). 90 avisa antes del ~94 % en que `backup.sh` aborta por no tener 2× el dump libre. Lo lanza un cron de root cada 5 min (línea en la cabecera del script); el token va en
   `KUMA_PUSH_TOKENS` como `disk=<token>`. Si el disco ya está por encima al instalarlo, el primer aviso es real:
   la mitad del uso es de otros stacks del host (IRIS/n8n), no del worker.
 

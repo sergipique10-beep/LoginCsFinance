@@ -10,7 +10,7 @@
 # El push va por el curl del contenedor de Kuma: no depende de Nginx, del DNS del tailnet ni del TLS.
 set -eu
 ENV_FILE=${CSFINANCE_ENV_FILE:-/opt/csfinance/.env}
-MAX=${DISK_MAX_PCT:-80}
+MAX=${DISK_MAX_PCT:-90}
 MOUNT=${DISK_MOUNT:-/}
 TOKEN=$(sed -nE 's/^KUMA_PUSH_TOKENS=(.*,)?disk=([^,]*).*/\2/p' "$ENV_FILE")
 [ -n "$TOKEN" ] || { echo "$(date -Is) disk: falta disk=<token> en KUMA_PUSH_TOKENS de $ENV_FILE"; exit 1; }
