@@ -28,8 +28,12 @@ from portfolio.router import router as portfolio_router
 from rag.router import router as rag_router
 from chat.router import router as chat_router
 from stats.router import router as stats_router
+from observability import init_sentry
 
 logger = logging.getLogger("uvicorn.error")
+
+# OBS-01: antes de crear la app, como pide Sentry; sin SENTRY_DSN no hace nada.
+SENTRY_ACTIVE = init_sentry()
 
 
 @asynccontextmanager
@@ -40,6 +44,7 @@ async def lifespan(app: FastAPI):
             "para cualquier SteamID sin pasar por Steam. NUNCA en producción.",
             ENV,
         )
+    logger.info("[startup] Sentry %s (ENV=%s)", "activo" if SENTRY_ACTIVE else "desactivado: sin SENTRY_DSN", ENV)
     if not COOKIE_SECURE:
         logger.warning(
             "[startup] COOKIE_SECURE=false — la cookie de refresh viaja sin el "

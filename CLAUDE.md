@@ -602,6 +602,7 @@ The CS2 price-index history is **persisted in a dedicated Supabase Postgres proj
 | `ALLOWED_REDIRECT_ORIGINS` | *(value of FRONTEND_URL)* | Comma-separated whitelist of allowed post-login redirect origins (add `myapp://` for Android) |
 | `DEBUG` | `false` | Set `true` to activate `POST /auth/dev-token`. No basta por sí sola: también hace falta `ENV != production`. |
 | `ENV` | `development` | `development` \| `production`. En Render va **siempre** `production`: mata `/auth/dev-token` aunque `DEBUG` se cuele a `true`. |
+| `SENTRY_DSN` | *(empty)* | DSN del proyecto de Sentry (OBS-01). Vacío = Sentry apagado: los tests y el desarrollo local no envían. Solo en Render producción; `environment` sale de `ENV`. Qué se envía y qué no: `docs/features/observability.md` (contrato con la política de privacidad, LAUNCH-16). |
 | `COOKIE_SECURE` | `true` | Flag `Secure` de la cookie de refresh. Default seguro a propósito: olvidarla rompe el login local por HTTP, nunca expone la cookie en prod. En local: `false`. |
 | `SUPABASE_URL` | *(empty)* | URL of the `cs-finance` Supabase project. Startup warns if missing. |
 | `SUPABASE_SERVICE_KEY` | *(empty)* | service_role key (bypasses RLS) — never the anon/publishable key. Startup warns if missing. |
@@ -655,6 +656,7 @@ Before any production deployment:
   `deploy-smoke.yml` comprueba `/` y `/auth/dev-token`.
 - ~~`auth/service.py` `_set_refresh_cookie` and `auth/router.py` `logout`: `secure=False` → `secure=True`~~ — resuelto (SEC-01): ahora sale de `COOKIE_SECURE`, que por defecto es `true`. No dejar `COOKIE_SECURE=false` en el entorno de producción.
 - `.env` de producción: `ENV=production` (SEC-02) — desactiva `/auth/dev-token` de forma permanente
+- `SENTRY_DSN` en Render y «Prevent Storing of IP Addresses» activo en el proyecto de Sentry (OBS-01). El log de arranque dice `Sentry activo (ENV=production)`
 - `.env`: `BASE_URL` and `FRONTEND_URL` → `https://` URLs
 - uvicorn: add `--ssl-certfile` / `--ssl-keyfile` (or terminate TLS at a reverse proxy)
 - Replace `stores.py` in-memory dicts with Redis before running multiple workers
