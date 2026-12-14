@@ -117,3 +117,6 @@ async def test_count_tracked(monkeypatch):
     client.table.return_value.select.return_value.execute.return_value = MagicMock(count=7)
     monkeypatch.setattr(repo, "get_supabase", lambda: client)
     assert await repo.count_tracked() == 7
+    # PERF-21: HEAD sin filas (antes descargaba 1 000 por llamada)
+    client.table.return_value.select.assert_called_once_with(
+        "market_hash_name", count="exact", head=True)
