@@ -5,18 +5,25 @@ Solo nombre de métrica y número por día (UTC): ningún token, SteamID ni IP, 
 son datos personales ni dependen del consentimiento de Analytics. Son el denominador
 de M12 y M14 del criterio de la prueba cerrada (OBS-04).
 
-Contar nunca puede romper un login ni un envío: el incremento va en segundo plano y
-cualquier fallo de Supabase se registra y se descarta.
+Egress acotado por diseño (cuota de Supabase free): `count()` solo suma en memoria y
+`flush()` manda TODO lo acumulado en una única RPC cada FLUSH_INTERVAL. Como mucho
+96 llamadas al día de ~1 KB, venga el tráfico que venga: un bot que machaque
+/auth/steam/callback no genera ni una petición más a Supabase.
+
+Contar nunca rompe un login ni un envío: un fallo de Supabase deja un warning y los
+números vuelven al buffer para el siguiente intento.
 """
 import asyncio
 import logging
+from collections import Counter
 
 from steam.cap_history_repo import get_supabase
 
 logger = logging.getLogger("uvicorn.error")
 
-# Las tareas en vuelo se guardan para que el recolector no las cancele a medias.
-_pending: set[asyncio.Task] = set()
+FLUSH_INTERVAL = 900  # s; lo que se pierde como mucho si el proceso muere sin apagarse
+
+_buffer: Counter[str] = Counter()
 
 
 def push_kind(data: dict[str, str]) -> str:
@@ -28,22 +35,28 @@ def push_kind(data: dict[str, str]) -> str:
     return "home"
 
 
-async def increment(metric: str, by: int = 1) -> None:
-    """Suma `by` al contador de hoy. Atómico en la base de datos (RPC con upsert)."""
-    if by <= 0:
+def count(metric: str, by: int = 1) -> None:
+    """Suma en memoria. Sin E/S: no añade latencia ni tráfico a la petición."""
+    if by > 0:
+        _buffer[metric] += by
+
+
+async def flush() -> None:
+    """Envía lo acumulado en una sola RPC atómica (upsert por día y métrica)."""
+    if not _buffer:
         return
+    batch = dict(_buffer)
+    _buffer.clear()
     try:
         await asyncio.to_thread(
-            lambda: get_supabase().rpc(
-                "increment_daily_counter", {"p_metric": metric, "p_by": by}
-            ).execute()
+            lambda: get_supabase().rpc("increment_daily_counters", {"p_counts": batch}).execute()
         )
-    except Exception:  # noqa: BLE001 — un contador caído no tumba el login ni la push
-        logger.warning("[counters] no se pudo incrementar %s", metric, exc_info=True)
+    except Exception:  # noqa: BLE001 — un contador caído no tumba nada
+        logger.warning("[counters] flush falló; se reintenta en el siguiente", exc_info=True)
+        _buffer.update(batch)
 
 
-def count(metric: str, by: int = 1) -> None:
-    """Incrementa en segundo plano, sin añadir latencia a la petición."""
-    task = asyncio.get_running_loop().create_task(increment(metric, by))
-    _pending.add(task)
-    task.add_done_callback(_pending.discard)
+async def run_flush_loop(interval: float = FLUSH_INTERVAL) -> None:
+    while True:
+        await asyncio.sleep(interval)
+        await flush()

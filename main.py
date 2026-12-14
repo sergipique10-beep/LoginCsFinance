@@ -25,6 +25,7 @@ from steam.services.catalog_service import fetch_static_images
 from notifications.router import router as notifications_router
 from alerts.router import router as alerts_router
 from alerts.service import run_tick_loop
+import counters
 from portfolio.router import router as portfolio_router
 from rag.router import router as rag_router
 from chat.router import router as chat_router
@@ -129,10 +130,15 @@ async def lifespan(app: FastAPI):
         tick_task = asyncio.create_task(run_tick_loop(app.state.http_client, ALERTS_TICK_INTERVAL))
         logger.info("[alerts] tick interno cada %s s", ALERTS_TICK_INTERVAL)
 
+    # OBS-05: contadores agregados, una sola RPC a Supabase cada 15 min (egress acotado).
+    counters_task = asyncio.create_task(counters.run_flush_loop())
+
     yield
 
     if tick_task is not None:
         tick_task.cancel()
+    counters_task.cancel()
+    await counters.flush()  # lo pendiente no se pierde al apagar o redesplegar
     await app.state.http_client.aclose()
 
 
