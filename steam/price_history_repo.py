@@ -10,6 +10,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, cast
 
+from postgrest import ReturnMethod
 from supabase import create_client, Client
 
 from settings import SUPABASE_URL, SUPABASE_SERVICE_KEY
@@ -64,11 +65,12 @@ async def register_tracked(names: list[str], source: str) -> None:
     def _do() -> None:
         sb = get_supabase()
         (sb.table(_TRACKED)
-            .upsert(rows, on_conflict="market_hash_name", ignore_duplicates=True)
+            .upsert(rows, on_conflict="market_hash_name", ignore_duplicates=True,
+                    returning=ReturnMethod.minimal)
             .execute())
         for i in range(0, len(unicos), _IN_CHUNK):
             (sb.table(_TRACKED)
-                .update(vivo)
+                .update(vivo, returning=ReturnMethod.minimal)   # PERF-20: sin eco de filas
                 .in_("market_hash_name", unicos[i:i + _IN_CHUNK])
                 .execute())
 
@@ -93,7 +95,7 @@ async def register_seen(names: list[str], source: str) -> None:
         if await storage_call(_count_tracked) >= TRACKED_MAX:
             logger.warning("[price] tracked_skins en el tope (%s), no se registra (%s)", TRACKED_MAX, source)
             return
-        await register_tracked(list(await own_source_repo.market_rows(names)), source)
+        await register_tracked(list(await own_source_repo.market_rows(names, columns="market_hash_name")), source)
     except StorageError as exc:
         logger.warning("[price] registro de skins vistas (%s) falló: %s", source, exc)
 
