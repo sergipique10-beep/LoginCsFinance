@@ -2,6 +2,7 @@
 feature: observability
 files:
   - observability.py
+  - counters.py
 ---
 
 # Observabilidad de la API: Sentry (OBS-01)
@@ -57,3 +58,26 @@ Se revisa cuando un fallo del worker necesite una traza que el log (`job=X ok=Fa
 dé. En ese caso: mismo DSN con `environment=worker`, `before_send` que descarte `RateLimited` y
 `HostCoolingDown`, y un límite de eventos en Sentry (Spike Protection / rate limit por
 proyecto).
+
+## Contadores diarios agregados (OBS-05)
+
+`counters.py` suma por día (UTC) en la tabla `daily_counters` de Supabase (DDL en
+`docs/sql/daily_counters.sql`, función atómica `increment_daily_counter`). Son el denominador
+de dos métricas del criterio de la prueba cerrada (OBS-04): apertura de push (M12) y embudo de
+login (M14). Solo guardan nombre de métrica y número: ni token, ni SteamID, ni IP, así que no
+dependen del consentimiento de Analytics y dan el total real.
+
+| Métrica | Dónde se cuenta |
+|---|---|
+| `push_sent:<kind>` / `push_failed:<kind>` | `notifications.service.send_to_tokens`, por dispositivo; `kind` = `alert`, `url` o `home`, el mismo que el evento `push_open` del front |
+| `auth_started` | `GET /auth/steam` tras validar el origen |
+| `auth_callback_ok` / `auth_callback_failed` | `GET /auth/steam/callback` (cualquier `HTTPException` cuenta como fallo) |
+| `auth_completed` / `auth_token_failed` | `POST /auth/token` |
+| `auth_review` | `POST /auth/review-login`, aparte: el revisor de Google no es del embudo |
+
+El incremento va en segundo plano (`counters.count`): no añade latencia y un fallo de Supabase
+solo deja un `warning`. `auth_started` lo puede inflar un bot que visite `/auth/steam`: leer el
+embudo con `auth_callback_ok` (vuelta de Steam con éxito) como referencia principal.
+
+Lectura para el informe: `select metric, sum(count) from daily_counters where day between
+'<inicio>' and '<fin>' group by metric order by metric;`

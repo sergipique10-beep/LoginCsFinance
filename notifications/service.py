@@ -10,6 +10,7 @@ import httpx
 import firebase_admin
 from firebase_admin import credentials, exceptions as fb_exceptions, messaging
 
+import counters
 from settings import FIREBASE_SERVICE_ACCOUNT_JSON
 from steam.mappers.news_mapper import _clean_news_content
 from . import repo
@@ -89,6 +90,11 @@ async def send_to_tokens(tokens: list[str], title: str, body: str, data: dict[st
 
     sent = sum(1 for r in responses if r.success)
     failed = len(responses) - sent
+    # Denominador de la apertura de push (OBS-05): por dispositivo y por el mismo
+    # `kind` que el evento push_open de Analytics.
+    kind = counters.push_kind(data)
+    counters.count(f"push_sent:{kind}", sent)
+    counters.count(f"push_failed:{kind}", failed)
 
     invalid = [
         tokens[i]
