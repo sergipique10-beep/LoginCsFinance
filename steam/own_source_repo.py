@@ -65,12 +65,13 @@ async def load_profile(steam_id: str) -> dict[str, Any] | None:
     return await storage_call(_do)
 
 
-async def market_rows(names: list[str], chunk: int = 200) -> dict[str, dict[str, Any]]:
-    """{market_hash_name: fila de market_current} para los nombres pedidos."""
+async def market_rows(names: list[str], chunk: int = 200, columns: str = "*") -> dict[str, dict[str, Any]]:
+    """{market_hash_name: fila de market_current} para los nombres pedidos. `columns` acota el egress
+    (PERF-20): quien solo comprueba que el nombre existe no necesita el jsonb de la fila."""
     def _do() -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
         for i in range(0, len(names), chunk):
-            resp = (get_supabase().table(MARKET_CURRENT_TABLE).select("*")
+            resp = (get_supabase().table(MARKET_CURRENT_TABLE).select(columns)
                     .in_("market_hash_name", names[i:i + chunk]).execute())
             out.update({r["market_hash_name"]: r for r in _rows(resp)})
         return out
