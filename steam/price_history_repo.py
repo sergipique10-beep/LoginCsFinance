@@ -240,6 +240,6 @@ async def count_tracked() -> int:
 
 def _count_tracked() -> int:
     resp = (get_supabase().table(_TRACKED)
-            .select("market_hash_name", count="exact")
+            .select("market_hash_name", count="exact", head=True)  # PERF-21: solo el recuento
             .execute())
     return resp.count or 0
