@@ -10,9 +10,8 @@ from stores import CODE_TTL, _auth_codes
 from tests.conftest import COUNTER_DB
 from tests.test_notifications_service import FakeResult, _fake_fcm
 
-# Los fixtures autouse sustituyen increment/count; estos tests prueban los originales.
-_REAL_INCREMENT = counters.increment
-_REAL_COUNT = counters.count
+# El fixture autouse sustituye flush; estos tests prueban el original.
+_REAL_FLUSH = counters.flush
 
 
 # ── push_kind: el mismo criterio que resolvePushTarget del front ─────────────
@@ -28,14 +27,14 @@ def test_push_kind_mirrors_the_frontend(data, kind):
     assert counters.push_kind(data) == kind
 
 
-# ── increment / count ─────────────────────────────────────────────────────────
+# ── count / flush: egress acotado ────────────────────────────────────────────
 
 class _FakeRpc:
     def __init__(self, fail=False):
         self.calls, self.fail = [], fail
 
     def rpc(self, name, params):
-        self.calls.append((name, params))
+        self.calls.append((name, dict(params["p_counts"])))
         return self
 
     def execute(self):
@@ -43,38 +42,38 @@ class _FakeRpc:
             raise RuntimeError("supabase caído")
 
 
-def test_increment_calls_the_atomic_rpc(monkeypatch):
-    fake = _FakeRpc()
-    monkeypatch.setattr(counters, "get_supabase", lambda: fake)
-    asyncio.run(_REAL_INCREMENT("auth_started"))
-    assert fake.calls == [("increment_daily_counter", {"p_metric": "auth_started", "p_by": 1})]
+def test_count_only_touches_memory_and_skips_zero():
+    counters.count("auth_started")
+    counters.count("auth_started")
+    counters.count("push_failed:alert", 0)
+    assert COUNTER_DB == {"auth_started": 2}
 
 
-def test_increment_skips_zero(monkeypatch):
+def test_flush_sends_everything_in_one_rpc_and_empties_the_buffer(monkeypatch):
     fake = _FakeRpc()
     monkeypatch.setattr(counters, "get_supabase", lambda: fake)
-    asyncio.run(_REAL_INCREMENT("push_failed:alert", 0))
+    for _ in range(500):  # una ráfaga (o un bot) sigue siendo UNA llamada
+        counters.count("auth_callback_failed")
+    counters.count("push_sent:alert", 3)
+
+    asyncio.run(_REAL_FLUSH())
+
+    assert fake.calls == [("increment_daily_counters", {"auth_callback_failed": 500, "push_sent:alert": 3})]
+    assert COUNTER_DB == {}
+
+
+def test_flush_with_nothing_pending_makes_no_call(monkeypatch):
+    fake = _FakeRpc()
+    monkeypatch.setattr(counters, "get_supabase", lambda: fake)
+    asyncio.run(_REAL_FLUSH())
     assert fake.calls == []
 
 
-def test_increment_never_raises(monkeypatch):
+def test_failed_flush_keeps_the_numbers_for_the_next_one(monkeypatch):
     monkeypatch.setattr(counters, "get_supabase", lambda: _FakeRpc(fail=True))
-    asyncio.run(_REAL_INCREMENT("auth_started"))  # no lanza: un contador no tumba el login
-
-
-def test_count_runs_in_background(monkeypatch):
-    fake = _FakeRpc()
-    monkeypatch.setattr(counters, "get_supabase", lambda: fake)
-    monkeypatch.setattr(counters, "increment", _REAL_INCREMENT)
-
-    async def _go():
-        _REAL_COUNT("auth_completed")
-        assert fake.calls == []  # la petición no espera al contador
-        while counters._pending:
-            await asyncio.sleep(0.01)
-
-    asyncio.run(_go())
-    assert fake.calls == [("increment_daily_counter", {"p_metric": "auth_completed", "p_by": 1})]
+    counters.count("auth_completed", 2)
+    asyncio.run(_REAL_FLUSH())  # no lanza
+    assert COUNTER_DB == {"auth_completed": 2}
 
 
 # ── envío de push ─────────────────────────────────────────────────────────────

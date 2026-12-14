@@ -153,24 +153,17 @@ def steam_api(client, monkeypatch):
     _clear_caches()
 
 
-# OBS-05: contadores diarios, en memoria. metric → total.
-COUNTER_DB: dict[str, int] = {}
+# OBS-05: los contadores se acumulan en counters._buffer (memoria); los tests lo leen ahí.
+COUNTER_DB = counters._buffer
+
+
+async def _no_flush():
+    """Ningún test (ni el apagado del lifespan) manda contadores al Supabase real."""
 
 
 @pytest.fixture(autouse=True)
 def _fake_counters(monkeypatch):
-    """Ningún test incrementa contadores en el Supabase real."""
     COUNTER_DB.clear()
-
-    def _record(metric, by=1):
-        if by > 0:
-            COUNTER_DB[metric] = COUNTER_DB.get(metric, 0) + by
-
-    async def _increment(metric, by=1):
-        _record(metric, by)
-
-    monkeypatch.setattr(counters, "increment", _increment)
-    # Síncrono: la tarea en segundo plano de count() no tiene que terminar antes del assert.
-    monkeypatch.setattr(counters, "count", lambda metric, by=1: _record(metric, by))
+    monkeypatch.setattr(counters, "flush", _no_flush)
     yield
     COUNTER_DB.clear()

@@ -62,7 +62,7 @@ proyecto).
 ## Contadores diarios agregados (OBS-05)
 
 `counters.py` suma por día (UTC) en la tabla `daily_counters` de Supabase (DDL en
-`docs/sql/daily_counters.sql`, función atómica `increment_daily_counter`). Son el denominador
+`docs/sql/daily_counters.sql`, función atómica `increment_daily_counters(jsonb)`). Son el denominador
 de dos métricas del criterio de la prueba cerrada (OBS-04): apertura de push (M12) y embudo de
 login (M14). Solo guardan nombre de métrica y número: ni token, ni SteamID, ni IP, así que no
 dependen del consentimiento de Analytics y dan el total real.
@@ -75,9 +75,15 @@ dependen del consentimiento de Analytics y dan el total real.
 | `auth_completed` / `auth_token_failed` | `POST /auth/token` |
 | `auth_review` | `POST /auth/review-login`, aparte: el revisor de Google no es del embudo |
 
-El incremento va en segundo plano (`counters.count`): no añade latencia y un fallo de Supabase
-solo deja un `warning`. `auth_started` lo puede inflar un bot que visite `/auth/steam`: leer el
-embudo con `auth_callback_ok` (vuelta de Steam con éxito) como referencia principal.
+**Egress acotado (cuota de Supabase free):** `counters.count` solo suma en memoria; el lifespan
+manda todo lo acumulado en **una** RPC cada 15 min (`FLUSH_INTERVAL`) y otra al apagar. Como mucho
+96 llamadas al día de ~1 KB (≈ 3 MB/mes), sea cual sea el tráfico: un bot que machaque
+`/auth/steam/callback` (sin rate limit) no añade peticiones a Supabase. Si el flush falla, los números
+vuelven al buffer; si el proceso muere sin apagarse se pierden como mucho 15 min. Un lote que cruza
+la medianoche UTC se apunta al día del flush.
+
+`auth_started` lo puede inflar un bot que visite `/auth/steam`: leer el embudo con
+`auth_callback_ok` (vuelta de Steam con éxito) como referencia principal.
 
 Lectura para el informe: `select metric, sum(count) from daily_counters where day between
 '<inicio>' and '<fin>' group by metric order by metric;`
