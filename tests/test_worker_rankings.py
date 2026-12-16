@@ -252,6 +252,21 @@ async def test_compute_index_arranca_en_i0_y_encadena(fake):
     assert res["priceindex"] == pytest.approx(2859545.83 * 1.1, abs=0.01) and res["chained"] == 150
 
 
+async def test_compute_index_escribe_columnas_del_ddl(fake):
+    """COST-21: el punto del índice solo puede llevar columnas que existan en market_cap_history (PGRST204)."""
+    import pathlib
+    import re
+    ddl = (pathlib.Path(__file__).parents[1] / "docs/sql/market_cap_history.sql").read_text(encoding="utf-8")
+    body = re.search(r"create table if not exists public\.market_cap_history \((.*?)\);", ddl, re.S).group(1)
+    cols = {line.split()[0] for line in body.strip().splitlines()}
+    st = state()
+    await st.redis.hset(ms.SALES_KEY, mapping={"n": json.dumps({"volume_24h": 1, "volume_30d": 10,
+                                                                 "avg_30d": 10.0, "median_24h": 10.0})})
+    fake.refs, fake.cap = [ref("n", 10.0, vol=1)], {"priceindex": 100.0, "realpriceindex": 100.0}
+    assert (await rk.run_compute_index(st))["ok"]
+    assert set(fake.upserts[-1][1][0]) <= cols
+
+
 async def test_compute_index_sin_ventas_falla_visible(fake):
     assert "skinport_sales" in (await rk.run_compute_index(state()))["error"]
 
