@@ -17,6 +17,7 @@ from worker.net.breaker import Breakers
 from worker.net.gate import Gate
 from worker.pricing.reference import Reference
 from worker.sources import _fetch, catalog, csgotm, csgotrader, fx, skinport
+from worker.adapters.fx import usd_per_cny
 from worker.store import market
 from worker.store import supabase as sb_store
 
@@ -129,6 +130,25 @@ async def test_csgotrader_etag_y_cny(fake_market, monkeypatch):
     assert fake_market.quotes[0].price_usd == pytest.approx(10.0, abs=1e-3)
     assert (await ms.run_csgotrader(st))["not_modified"] is True
     assert calls == [None, '"v1"']
+
+
+async def test_fx_pide_la_api_v1_de_frankfurter_dev():
+    """COST-22: api.frankfurter.app responde 301; el worker fija la URL v1 y su host tiene límite."""
+    seen = []
+
+    def handler(req):
+        seen.append(req.url)
+        return httpx.Response(200, json={"amount": 1.0, "base": "USD", "date": "2026-12-16", "rates": {"CNY": 6.7118}})
+    raw = await fx.usd_cny(make_state(handler))
+    assert (seen[0].host, seen[0].path, dict(seen[0].params)) == (
+        "api.frankfurter.dev", "/v1/latest", {"base": "USD", "symbols": "CNY"})
+    assert seen[0].host in settings.DEFAULT_LIMITS
+    assert usd_per_cny(raw) == round(1 / 6.7118, 6)
+
+
+async def test_fx_no_sigue_redirecciones(fake_market):
+    st = make_state(lambda req: httpx.Response(301, headers={"Location": "https://elsewhere.example/x"}))
+    assert not (await ms.run_fx(st))["ok"]
 
 
 async def test_fx_implausible_falla(fake_market):
