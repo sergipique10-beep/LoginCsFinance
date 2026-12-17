@@ -16,7 +16,7 @@ from settings import (
     GEMINI_API_KEY, RAG_INGEST_TOKEN, PRICE_TICK_TOKEN, ALERTS_TICK_TOKEN,
     COOKIE_SECURE, DEV_TOKEN_ENABLED, ENV, ALERTS_TICK_INTERVAL,
 )
-from middleware import SecurityHeadersMiddleware
+from middleware import SecurityHeadersMiddleware, UnhandledErrorMiddleware
 from auth.service import token_matches
 from auth.router import router as auth_router
 from steam.routes import router as steam_router
@@ -144,6 +144,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Steam Login", lifespan=lifespan)
 
+# Antes que CORS: el último añadido es el más externo, y este tiene que quedar dentro.
+app.add_middleware(UnhandledErrorMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_CORS_ORIGINS,

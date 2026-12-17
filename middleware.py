@@ -1,5 +1,10 @@
+import logging
+
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
+from starlette.responses import JSONResponse
+
+logger = logging.getLogger("uvicorn.error")
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -23,3 +28,17 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "camera=(), microphone=(), geolocation=()"
         )
         return response
+
+
+class UnhandledErrorMiddleware(BaseHTTPMiddleware):
+    """PERF-25: un 500 no capturado lo responde ServerErrorMiddleware, que Starlette pone por fuera
+    de CORSMiddleware: sale sin Access-Control-Allow-Origin y el WebView lo ve como error de red.
+    Va por dentro de CORS (se registra antes) para que el 500 lleve las cabeceras."""
+
+    async def dispatch(self, request: Request, call_next):
+        try:
+            return await call_next(request)
+        except Exception:
+            # logger.exception llega a Sentry por la LoggingIntegration (event_level=ERROR).
+            logger.exception("500 no capturado en %s %s", request.method, request.url.path)
+            return JSONResponse({"detail": "Internal Server Error"}, status_code=500)

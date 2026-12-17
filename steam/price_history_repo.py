@@ -11,7 +11,9 @@ from datetime import datetime, timezone
 from typing import Any, cast
 
 from postgrest import ReturnMethod
-from supabase import create_client, Client
+from supabase import Client
+
+from supabase_client import make_client
 
 from settings import SUPABASE_URL, SUPABASE_SERVICE_KEY
 from steam import own_source_repo
@@ -33,7 +35,7 @@ def get_supabase() -> Client:
                 "SUPABASE_URL / SUPABASE_SERVICE_KEY no configuradas — "
                 "no se puede acceder a la captura de precios"
             )
-        _client = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
+        _client = make_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
     return _client
 
 

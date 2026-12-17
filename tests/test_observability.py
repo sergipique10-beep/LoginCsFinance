@@ -143,5 +143,6 @@ def test_sentry_check_con_token_lanza_el_error_de_prueba(client, monkeypatch):
     """El endpoint de verificación en producción falla a propósito, y solo con el token."""
     import main
     monkeypatch.setattr(main, "BROADCAST_TOKEN", "secret123")
-    with pytest.raises(RuntimeError, match="sentry-check"):
-        client.post("/internal/sentry-check", headers={"X-Broadcast-Token": "secret123"})
+    # PERF-25: UnhandledErrorMiddleware la registra (y Sentry la recibe por logging) y responde 500.
+    r = client.post("/internal/sentry-check", headers={"X-Broadcast-Token": "secret123"})
+    assert r.status_code == 500

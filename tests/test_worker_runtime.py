@@ -101,8 +101,10 @@ async def test_supabase_select_one(monkeypatch):
         def execute(self):
             return SimpleNamespace(data=[])
     assert await supabase.select_one(SimpleNamespace(table=lambda name: Q())) is True
-    monkeypatch.setattr(supabase, "create_client", lambda url, key: ("sb", url))
-    assert supabase.client("https://x.supabase.co", "k") == ("sb", "https://x.supabase.co")
+    monkeypatch.setattr(supabase, "create_client", lambda url, key, options: ("sb", url, options))
+    sb, url, opts = supabase.client("https://x.supabase.co", "k")
+    assert (sb, url) == ("sb", "https://x.supabase.co")
+    assert opts.httpx_client._transport._pool._http2 is False  # PERF-25
 
 
 def test_clientes_de_valkey_reconectan():
