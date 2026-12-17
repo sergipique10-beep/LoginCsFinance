@@ -178,7 +178,8 @@ Para restaurar la BD a partir de ese dump, § Restaurar un backup (y su aviso de
 - Logs: `$C logs -f --tail=200 <servicio>` (rotados a 3 × 10 MB por servicio).
 - Actualizar: `git -C /opt/csfinance/app pull && $C up -d --build`.
 - Uptime Kuma: `https://$TS_HOSTNAME:$NGINX_PORT/` desde el tailnet. Nueve monitores **push** (uno por job del
-  worker más `noop` e `inventory`; intervalo 1,3–2,5× la cadencia, `maxretries` 1) y el de **disco** (abajo).
+  worker más `noop` e `inventory`; intervalo ≈ 2× la cadencia, `maxretries` 1, regla en «Alertas») y el de
+  **disco** (abajo).
   COST-04 añade dos push más: `steam_topn` (cada hora, intervalo 7 200 s) y `steam_priceoverview`
   (`STEAM_PRICEOVERVIEW_CRON`, por defecto cada 30 min → intervalo 4 500 s); sus tokens van en
   `KUMA_PUSH_TOKENS` con esos nombres. Un 429 de Steam deja `steam_priceoverview` en DOWN mientras dure el
@@ -194,7 +195,14 @@ Para restaurar la BD a partir de ese dump, § Restaurar un backup (y su aviso de
 - Alertas (COST-08): una notificación de Kuma (Telegram o email, creada en la UI con «Default enabled» y
   «Apply on all existing monitors») enlazada a todos los monitores. Comprobar el enlace en la sqlite, no en la
   UI: `docker exec csfinance-uptime-kuma-1 sqlite3 /app/data/kuma.db 'select count(*) from monitor_notification'`
-  tiene que dar el número de monitores. Prueba: `$C stop worker`, esperar a que `noop` pase a DOWN (150 s de
+  tiene que dar el número de monitores. Canal real: Discord, con las notificaciones del canal activas en el móvil.
+  **Regla de los monitores de jobs (OBS-06):** Kuma avisa solo al *cambiar* de estado, así que con
+  `resend_interval` 0 un job caído durante días da **un** mensaje (COST-21: `compute_index` cayó el 07-12, llegó
+  un aviso a Discord y se perdió entre ~160 falsos DOWN al mes de los jobs de 15 min con intervalo 1 200 s).
+  Por eso: intervalo ≈ 2× la cadencia (jobs de 15 min: 1 800 s), Retries 1, reintento 900 s, y «Resend
+  Notification if Down X times» ≈ 24 h / intervalo. Comprobarlo:
+  `docker exec csfinance-uptime-kuma-1 sqlite3 /app/data/kuma.db 'select name,interval,maxretries,retry_interval,resend_interval from monitor'`.
+  Prueba: `$C stop worker`, esperar a que `noop` pase a DOWN (150 s de
   intervalo + 1 reintento ≈ 5 min), `$C start worker` → llegan el aviso de DOWN y el de UP.
 - Disco (COST-08): `deploy/vps/disk-check.sh` empuja `up`/`down` al monitor push `disk` según `df /` supere el
   90 % (`DISK_MAX_PCT`; era 80 hasta COST-15: el régimen normal del host es 82-89 % y el monitor se
