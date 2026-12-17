@@ -240,13 +240,13 @@ de 60 min.
    con upsert (pasó el 2026-12-07, tras la prueba de C3):
 
    ```bash
-   $C exec -T scheduler python -c "exec('import asyncio
-from worker.broker import broker
-from worker.jobs.rankings import daily_close
-async def m():
-    await broker.startup(); await daily_close.kiq(); await broker.shutdown()
-asyncio.run(m())')"
+   $C exec -T scheduler python -c "import asyncio; from worker.broker import broker; from worker.jobs.rankings import daily_close as job; exec('async def m():\n    await broker.startup(); await job.kiq(); await broker.shutdown()'); asyncio.run(m())"
    ```
+
+   Sirve para cualquier job: cambiar el import (`from worker.jobs.market_sync import fx_daily as job`, …).
+   Tiene que ir en **una sola línea**, con `\n` dentro de `exec(...)`: la versión anterior partía la cadena
+   de `exec('…')` en varias líneas y Python la rechaza con `SyntaxError: unterminated string literal`
+   (COST-22, 2026-12-17).
 
    Solo sirve el mismo día de la parada: al día siguiente calcularía otro día. Para un día más antiguo hay que
    llamar a `run_daily_close` con la fecha.
