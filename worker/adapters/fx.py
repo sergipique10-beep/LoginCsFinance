@@ -1,4 +1,4 @@
-"""frankfurter /latest?from=USD&to=CNY → USD por CNY (COST-03)."""
+"""frankfurter /v1/latest?base=USD&symbols=CNY → USD por CNY (COST-03)."""
 from typing import Any
 
 from worker.adapters._common import to_float

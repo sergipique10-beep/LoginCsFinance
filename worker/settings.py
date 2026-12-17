@@ -46,7 +46,7 @@ DEFAULT_LIMITS: dict[str, HostLimit] = {
     "market.csgo.com": HostLimit(rate=4, per_s=60, jitter=(0, 1)),
     "prices.csgotrader.app": HostLimit(rate=4, per_s=60, jitter=(0, 1)),
     "raw.githubusercontent.com": HostLimit(rate=10, per_s=60, jitter=(0, 0)),
-    "api.frankfurter.app": HostLimit(rate=4, per_s=60, jitter=(0, 0)),
+    "api.frankfurter.dev": HostLimit(rate=4, per_s=60, jitter=(0, 0)),
 }
 
 # Cooldown de un host tras un 429 de Steam: 2 h al primero, ×2 por cada 429 dentro, tope 6 h.
