@@ -7,8 +7,9 @@ import asyncio
 import datetime as dt
 from typing import Any
 
+import httpx
 from postgrest import ReturnMethod
-from supabase import create_client
+from supabase import ClientOptions, create_client
 
 # PERF-20: escrituras sin eco. supabase-py pide por defecto `return=representation` y PostgREST
 # devuelve cada fila escrita; el worker no la lee y ese eco agotó los 5 GB/mes de egress del
@@ -21,7 +22,10 @@ def _now() -> str:
 
 
 def client(url: str, key: str) -> Any:
-    return create_client(url, key)
+    # PERF-25: HTTP/1.1. El cliente HTTP/2 por defecto de postgrest no aguanta varios hilos
+    # a la vez sobre la misma conexión (ver `supabase_client.py` del backend).
+    http = httpx.Client(http2=False, timeout=120, follow_redirects=True)
+    return create_client(url, key, options=ClientOptions(httpx_client=http))
 
 
 async def select_one(sb: Any) -> bool:

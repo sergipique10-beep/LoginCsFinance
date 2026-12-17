@@ -6,7 +6,9 @@ steam/cap_history_repo.py.
 """
 import asyncio
 
-from supabase import create_client, Client
+from supabase import Client
+
+from supabase_client import make_client
 
 from settings import SUPABASE_URL, SUPABASE_SERVICE_KEY
 
@@ -22,7 +24,7 @@ def get_supabase() -> Client:
                 "SUPABASE_URL / SUPABASE_SERVICE_KEY no configuradas — "
                 "no se puede acceder al corpus RAG"
             )
-        _client = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
+        _client = make_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
     return _client
 
 

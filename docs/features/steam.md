@@ -1,6 +1,7 @@
 ---
 feature: steam
 files:
+  - supabase_client.py
   - steam/cap_history_repo.py
   - steam/own_source_repo.py
   - steam/services/own_inventory_service.py
@@ -182,3 +183,16 @@ Con `PRICE_SOURCE=own` (COST-06) el mercado sale de `market_current` y no de ste
   id ni su imagen. El inventario en modo `client` gana así los deltas (antes «N/A»).
 - `own_source_repo.search_current` busca con `ilike` escapando `%`, `_` y la barra invertida
   (el usuario las busca literales), orden `turnover_24h desc nulls last`; `current_row` es `eq`.
+
+## Cliente Supabase compartido entre hilos (PERF-25)
+
+Los repos (`cap_history_repo`, `price_history_repo`, `rag/repo`) cachean un cliente síncrono por
+proceso y lo llaman desde varios `asyncio.to_thread` a la vez. Se crea siempre con
+`supabase_client.make_client`, que le inyecta un `httpx.Client(http2=False)`: el HTTP/2 por
+defecto de postgrest comparte una sola conexión y, con varios hilos, falla con `ReadError` o
+`ConnectionTerminated` (500 en `/market/movers` y `register-token` al abrir la app). Con
+HTTP/1.1 httpx usa un pool de conexiones, seguro entre hilos. **Nunca `create_client` a secas.**
+
+Un 500 no capturado lo convierte `UnhandledErrorMiddleware` (`middleware.py`, por dentro de
+CORS) en una respuesta con cabeceras CORS: antes salía sin ellas y el WebView lo mostraba como
+error de red.
